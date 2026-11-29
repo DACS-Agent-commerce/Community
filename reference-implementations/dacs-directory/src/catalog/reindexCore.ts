@@ -471,7 +471,10 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
         if (kind === "bindings") omitted.omittedBindings += count;
         else omitted.omittedDeals += count;
       }, undefined, opts.commitment, state, needsHistoryReplay, (refusal) => {
-        log(`  bundle refused: job ${refusal.jobId} ${refusal.role} copy at ${refusal.locator}: ${refusal.reason}`);
+        // A job id is external signed text. It is logged as a JSON string in printable ASCII, so one refusal is one line.
+        const jobId = JSON.stringify(refusal.jobId).replace(/[^\x20-\x7e]/g,
+          (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+        log(`  bundle refused: job ${jobId} ${refusal.role} copy at ${refusal.locator}: ${refusal.reason}`);
       }).then((record) => {
         // Collect by identity, then exclude failures after ALL registrations. A
         // successful duplicate must not authorize pruning a failed sibling.
