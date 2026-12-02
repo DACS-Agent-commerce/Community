@@ -14,6 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Keep the existing broad triggers: a target can be deleted outside docs/.
+  docs-links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the Learn Standard pin
+        id: standard-pin
+        run: python3 tools/docs-links/check_links.py --print-standard-pin >> "$GITHUB_OUTPUT"
+
+      # Network preparation is separate; the checker reads only this commit's
+      # Git objects and never fetches a branch or contacts an external site.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DACS-Agent-commerce/DACS-Standard
+          ref: ${{ steps.standard-pin.outputs.sha }}
+          path: .cache/docs-standard
+          persist-credentials: false
+
+      - name: Test the link checker
+        run: python3 -m unittest discover -s tools/docs-links/tests -v
+
+      - name: Check Learn links against the pinned Standard
+        run: python3 tools/docs-links/check_links.py --standard-repo .cache/docs-standard
+
   eslint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

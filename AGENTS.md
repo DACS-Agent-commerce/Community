@@ -21,11 +21,11 @@ software or packages called DACS.
 | Path | What it is for |
 |---|---|
 | `reference-implementations/` | Implementations of DACS stages. Today it holds one app: `dacs-directory/` (a Next.js catalog and directory UI) |
-| `tools/` | Developer tooling. Today: `dacs-spec-mcp/` (a Python MCP server that serves the pinned spec text) and `lint/` (the repo's ESLint setup) |
+| `tools/` | Developer tooling: `dacs-spec-mcp/` (a Python MCP server that serves pinned spec text), `docs-links/` (offline Learn link and pinned Standard anchor checks), and `lint/` (the repo's ESLint setup) |
 | `integrations/` | Bridges to other stacks. Only a README so far |
 | `examples/` | Worked sessions and sample artifacts. Only a README so far |
 | `docs/` | Repo-level docs. `codex-local-workflow.md` is the isolated local verification workflow for the directory app. `docs/learn/` holds short explainer pages that answer one question each about agent commerce with DACS |
-| `.github/workflows/` | CI: `dacs-directory-ci.yml` (typecheck, test, build) and `lint.yml` (ESLint) |
+| `.github/workflows/` | CI: `dacs-directory-ci.yml` (typecheck, test, build) and `lint.yml` (ESLint and Learn link checks) |
 | `INDEX.md` | Catalogue of accepted submissions, in-tree and external |
 
 Inside `reference-implementations/dacs-directory/`: `app/` (Next.js routes,
@@ -65,6 +65,16 @@ npm run lint --prefix tools/lint
 
 `tools/lint/eslint-suppressions.json` lists existing issues. Do not add entries
 to it to get a pass.
+
+Learn link checker (from the repo root, Python 3.9+ and Git): prepare a separate
+complete DACS-Standard checkout containing the commit in
+`tools/docs-links/STANDARD_PIN`. The checker reads that revision's objects,
+regardless of checkout HEAD, and refuses partial/promisor repositories.
+
+```bash
+python3 -m unittest discover -s tools/docs-links/tests -v
+python3 tools/docs-links/check_links.py --standard-repo /path/to/DACS-Standard
+```
 
 Spec MCP server (from `tools/dacs-spec-mcp`, Python 3.10 or newer):
 
