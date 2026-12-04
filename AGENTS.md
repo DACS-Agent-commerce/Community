@@ -118,7 +118,12 @@ fi
 - Never commit keys, tokens, mnemonics, `.env` files or wallets. The only
   mnemonic allowed anywhere is the Demos test mnemonic that CONTRIBUTING.md
   allows.
-- Do not change spec text or conformance vectors here; file those in DACS-Standard.
+- Do not change spec text or conformance vectors here; file those in
+  DACS-Standard. The only exception: when
+  `reference-implementations/dacs-directory/SPEC_PIN` changes, files may be
+  copied unchanged from the Standard revision it records into
+  `reference-implementations/dacs-directory/test/fixtures/dacs-standard/`.
+  Never edit the contents of those copies.
 - State conformance honestly (`vector-tested`, `exercises-spec` or `prototype`).
   Do not overstate it.
 - Nothing from DACS is on npm yet. Do not describe any package as released.
