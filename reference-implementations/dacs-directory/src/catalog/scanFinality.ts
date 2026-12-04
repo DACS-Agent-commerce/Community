@@ -33,6 +33,7 @@ export interface FinalityTransaction {
 }
 
 const integerAtLeast = (raw: string | undefined, minimum: number, fallback: number): number => {
+  if (typeof raw !== "string" || raw.trim() === "") return fallback;
   const parsed = Number(raw);
   return raw !== undefined && Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : fallback;
 };
