@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { observeTip, readTipObservation, settledFromTip, settledTip, tipUnchangedMs } from "../src/catalog/scanFinality.js";
+import { finalityRule, observeTip, readTipObservation, settledFromTip, settledTip, tipUnchangedMs } from "../src/catalog/scanFinality.js";
 
 const T0 = 1_800_000_000_000;
 const SECOND = 1_000;
@@ -311,4 +311,48 @@ test("a depth larger than the rows that can be read is decided by depth alone", 
   assert.equal(settledTip(newest, 1000, deep, 300_000), 850);
   assert.equal(settledTip(newest, 1000, { ...deep, depth: 99 }, 300_000), 1000);
   assert.equal(settledTip([], 1000, deep, 300_000), 850);
+});
+
+// Issue #342: explicitly blank environment values retain the documented defaults.
+test("finalityRule parses unset, blank and compatible numeric configuration", () => {
+  const savedDepth = process.env.DACS_SCAN_FINALITY_DEPTH;
+  const savedSeconds = process.env.DACS_SCAN_FINALITY_SECONDS;
+  const cases: Array<[string | undefined, number, number]> = [
+    [undefined, 2, 300], ["", 2, 300], ["   ", 2, 300], ["\t\n", 2, 300],
+    ["0", 0, 300], [" 0 ", 0, 300], ["-0", -0, 300],
+    ["2", 2, 2], [" 2 ", 2, 2], ["2.0", 2, 2], ["1e2", 100, 100],
+    ["0x10", 16, 16], ["+2", 2, 2],
+    ["1e-1", 2, 300], ["1.5", 2, 300], ["-1", 2, 300],
+    ["Infinity", 2, 300], ["-Infinity", 2, 300], ["NaN", 2, 300],
+    ["nonnumeric", 2, 300], ["9007199254740992", 2, 300], ["1e309", 2, 300],
+    ["9007199254740991", Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+  ];
+  try {
+    for (const [raw, depth, seconds] of cases) {
+      for (const name of ["DACS_SCAN_FINALITY_DEPTH", "DACS_SCAN_FINALITY_SECONDS"]) {
+        if (raw === undefined) delete process.env[name];
+        else process.env[name] = raw;
+      }
+      assert.deepEqual(finalityRule(), { depth, seconds }, String(raw));
+    }
+  } finally {
+    if (savedDepth === undefined) delete process.env.DACS_SCAN_FINALITY_DEPTH;
+    else process.env.DACS_SCAN_FINALITY_DEPTH = savedDepth;
+    if (savedSeconds === undefined) delete process.env.DACS_SCAN_FINALITY_SECONDS;
+    else process.env.DACS_SCAN_FINALITY_SECONDS = savedSeconds;
+  }
+});
+
+for (const depth of ["", "  ", "\t\n"]) {
+  test(`blank depth ${JSON.stringify(depth)} holds back a first-seen tip`, async () => {
+    const result = await passAt(newMachine(), [transfer(1270), transfer(1269), transfer(1268)], 1267, T0, { depth });
+    assert.equal(result.highestTxId, 1268);
+    assert.equal(result.txsScanned, 1);
+    assert.equal(result.observedTip, 1270);
+  });
+}
+test("explicit zero depth still indexes a newly observed tip immediately", async () => {
+  const result = await passAt(newMachine(), [transfer(1270), transfer(1269), transfer(1268)], 1267, T0, { depth: "0" });
+  assert.equal(result.highestTxId, 1270);
+  assert.equal(result.txsScanned, 3);
 });
