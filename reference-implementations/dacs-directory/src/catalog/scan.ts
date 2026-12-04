@@ -504,7 +504,7 @@ export async function scanChain(
   let cursor: number | "latest" = "latest";
   const PAGE = 100;
   while (scanned < maxTxs) {
-    let page: Array<{ id?: number }> = [];
+    let page: unknown[] = [];
     try {
       page = ((await nodeCall("getTransactions", { start: cursor, limit: PAGE })) ?? []) as typeof page;
     } catch (error) {
@@ -515,8 +515,15 @@ export async function scanChain(
       complete = true;
       break;
     }
-    const ids = page.map((t) => t.id).filter((i): i is number => typeof i === "number");
-    if (cursor === "latest" && ids.length) {
+    // Use the same validated rows for finality, work admission and pagination.
+    const transactions = page.filter((row): row is Record<string, unknown> & { id: number } =>
+      isTipId(objectValue(row)?.id));
+    const ids = transactions.map((tx) => tx.id);
+    if (ids.length === 0) {
+      scanError = "transaction page contained no valid ids; the newest transaction id is not a non-negative safe integer";
+      break;
+    }
+    if (cursor === "latest") {
       const newest = Math.max(...ids);
       if (!isTipId(newest)) {
         scanError = `the newest transaction id ${String(newest)} is not a non-negative safe integer`;
@@ -525,11 +532,11 @@ export async function scanChain(
       observedTip = newest;
       const seen = observeTip(opts.tipObservation, newest, opts.now);
       tipObservation = seen.observation;
-      settled = settledTip(page, newest, rule, seen.unchangedMs) ?? since;
+      settled = settledTip(transactions, newest, rule, seen.unchangedMs) ?? since;
     }
     // Only final txs beyond the cursor are new work.
-    const fresh = page.filter((t) => typeof t.id !== "number" || (t.id > since && t.id <= settled));
-    const freshIds = fresh.map((t) => t.id).filter((id): id is number => typeof id === "number");
+    const fresh = transactions.filter((tx) => tx.id > since && tx.id <= settled);
+    const freshIds = fresh.map((tx) => tx.id);
     highestTxId = Math.max(highestTxId, ...(freshIds.length ? freshIds : [highestTxId]));
     scanned += fresh.length;
     for (const tx of fresh) {
@@ -542,7 +549,6 @@ export async function scanChain(
       const unread = unreadRevocationCreate(tx, envelope);
       if (unread && !revocationCreates.has(unread.locator)) revocationCreates.set(unread.locator, unread);
     }
-    if (ids.length === 0) break;
     const lowest = Math.min(...ids);
     if (lowest <= since + 1 || lowest <= 1) {
       complete = true;

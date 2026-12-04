@@ -87,7 +87,7 @@ const withSignatureMember = (value: unknown, member: string) => JSON.stringify(v
 // Stubbed node: `storage` maps locator → raw `data` JSON text (plus optional name/owner).
 interface StoredProgram { data: string; name?: string; owner?: unknown }
 let storage: Record<string, StoredProgram> = {};
-let transactions: Obj[] = [];
+let transactions: unknown[] = [];
 let reads = new Map<string, number>();
 let reread: ((at: string, count: number) => string | undefined) | undefined;
 globalThis.fetch = async (input, init) => {
@@ -392,4 +392,113 @@ test("a SQLite failure during seller indexing fails the pass and records its sta
     assert.equal(store.loadCatalog().generatedAt, 12);
     assert.equal(scanCounts().status, "failed");
   } finally { db.exec("DROP TRIGGER fail_listing_rejection"); db.close(); }
+});
+
+// Issue #341: node transaction rows are untrusted JSON, including pagination evidence.
+const rowWithLocator = (id: unknown, at: string) => ({
+  id, status: "confirmed", type: "transfer", content: JSON.stringify({ memo: at }),
+});
+async function scanPages(pages: unknown[][], depth = "0", sinceTxId = 0) {
+  const originalFetch = globalThis.fetch;
+  const savedDepth = process.env.DACS_SCAN_FINALITY_DEPTH;
+  const starts: unknown[] = [];
+  process.env.DACS_SCAN_FINALITY_DEPTH = depth;
+  globalThis.fetch = async (input, init) => {
+    if (new URL(String(input)).pathname.startsWith("/storage-program/")) return originalFetch(input, init);
+    const call = JSON.parse(String(init?.body)).params?.[0];
+    if (call?.message !== "getTransactions") return Response.json({ result: 200, response: [] });
+    starts.push(call.data.start);
+    return Response.json({ result: 200, response: pages[starts.length - 1] ?? [] });
+  };
+  try { return { result: await scanChain(null, { maxTxs: 100, sinceTxId }), starts }; }
+  finally {
+    globalThis.fetch = originalFetch;
+    if (savedDepth === undefined) delete process.env.DACS_SCAN_FINALITY_DEPTH;
+    else process.env.DACS_SCAN_FINALITY_DEPTH = savedDepth;
+  }
+}
+function rowPrograms() {
+  chain(Object.fromEntries([901, 902, 903, 904, 905, 906].map((n) =>
+    [locator(n), { name: "dacs1:listing:svc", data: JSON.stringify(listing) }])));
+}
+
+test("null and id-less rows cannot discover a locator or inflate scan counts", async () => {
+  rowPrograms();
+  const { result } = await scanPages([[null, { content: JSON.stringify({ memo: locator(902) }) }, rowWithLocator(1, locator(901))]]);
+  assert.equal(result.txsScanned, 1);
+  assert.equal(result.highestTxId, 1);
+  assert.ok(reads.has(locator(901)));
+  assert.equal(reads.has(locator(902)), false, "populated rejected locator must never be fetched");
+  assert.deepEqual([...result.listings.keys()], [locator(901)]);
+});
+
+for (const [label, invalid] of Object.entries({
+  string: "row", number: 7, boolean: true, array: [],
+  missing: {}, undefinedTransport: { id: undefined }, nullId: { id: null },
+  stringId: { id: "3" }, blankId: { id: "" }, spacesId: { id: "  " }, scientificStringId: { id: "1e3" },
+  booleanId: { id: false }, objectId: { id: {} }, arrayId: { id: [] },
+  negativeId: { id: -1 }, fractionalId: { id: 0.5 }, unsafeId: { id: Number.MAX_SAFE_INTEGER + 1 },
+  nanTransport: { id: NaN }, infinityTransport: { id: Infinity }, minusInfinityTransport: { id: -Infinity },
+})) {
+  test(`malformed ${label} row has no artifact, counter or cursor effect`, async () => {
+    rowPrograms();
+    const malformed = typeof invalid === "object" && invalid !== null && !Array.isArray(invalid)
+      ? { ...invalid, content: JSON.stringify({ memo: locator(902) }) } : invalid;
+    const { result, starts } = await scanPages([[rowWithLocator(3, locator(901)), malformed], [rowWithLocator(1, locator(903))]]);
+    assert.deepEqual(starts, ["latest", 2]);
+    assert.equal(result.observedTip, 3);
+    assert.equal(result.highestTxId, 3);
+    assert.equal(result.txsScanned, 2);
+    assert.equal(result.complete, true);
+    assert.equal(reads.has(locator(902)), false);
+  });
+}
+
+test("mixed pages paginate by valid ids and hold back the two newest transactions", async () => {
+  rowPrograms();
+  const { result, starts } = await scanPages([
+    [rowWithLocator(5, locator(905)), null, rowWithLocator(4, locator(904)), rowWithLocator(3, locator(903)),
+      rowWithLocator(-1, locator(906)), rowWithLocator(0.5, locator(906)), rowWithLocator(1e99, locator(906))],
+    [rowWithLocator(2, locator(902)), rowWithLocator(1, locator(901))],
+  ], "2");
+  assert.deepEqual(starts, ["latest", 2]);
+  assert.equal(result.observedTip, 5);
+  assert.equal(result.chainTip, 5);
+  assert.equal(result.highestTxId, 3);
+  assert.equal(result.txsScanned, 3);
+  assert.equal(result.complete, true);
+  for (const n of [904, 905, 906]) assert.equal(reads.has(locator(n)), false, String(n));
+  for (const n of [901, 902, 903]) assert.ok(reads.has(locator(n)), String(n));
+});
+
+for (const later of [false, true]) {
+  test(`all-invalid ${later ? "later" : "first"} page stops incomplete without inventing progress`, async () => {
+    rowPrograms();
+    const bad = [null, { id: "7" }, { id: -2 }, { id: 0.5 }];
+    const { result, starts } = await scanPages(later ? [[{ id: 5 }], bad] : [bad]);
+    assert.deepEqual(starts, later ? ["latest", 4] : ["latest"]);
+    assert.equal(result.complete, false);
+    assert.equal(result.txsScanned, later ? 1 : 0);
+    assert.equal(result.highestTxId, later ? 5 : 0);
+    assert.equal(result.observedTip, later ? 5 : null);
+    if (!later) assert.equal(result.tipObservation, null);
+    else assert.equal(result.tipObservation?.id, 5);
+    assert.match(result.scanError ?? "", /not a non-negative safe integer/);
+  });
+}
+
+test("empty pages and valid zero ids retain complete zero-work diagnostics", async () => {
+  for (const pages of [[[]], [[{ id: 0 }]], [[{ id: -0 }]]]) {
+    const { result } = await scanPages(pages);
+    assert.equal(result.complete, true);
+    assert.equal(result.txsScanned, 0);
+    assert.equal(result.highestTxId, 0);
+    assert.equal(result.observedTip, pages[0].length ? 0 : null);
+  }
+});
+
+test("the real numeric predicate rejects non-JSON ids directly and accepts safe boundaries", async () => {
+  const { isTipId } = await import("../src/catalog/scanFinality.js");
+  for (const id of [NaN, Infinity, -Infinity, undefined]) assert.equal(isTipId(id), false);
+  for (const id of [0, -0, 1, Number.MAX_SAFE_INTEGER]) assert.equal(isTipId(id), true);
 });
