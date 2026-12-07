@@ -36,3 +36,33 @@ test("an immediate body still succeeds before the deadline", async () => {
   } });
   assert.deepEqual(await readRequestJson(request(stream), 1024, 1000), { ok: true, value: { ok: true } });
 });
+
+// The complete body is read before the deadline; only JSON decoding runs past it.
+// The clock moves only inside the decode, so the per-read check passes, and the
+// long real timer cannot fire, leaving the check after decoding to refuse it.
+test("a body decoded past its deadline is refused", async () => {
+  const ownNow = Object.getOwnPropertyDescriptor(performance, "now");
+  const json = Response.prototype.json;
+  const timeoutMs = 60_000;
+  let clock = 1_000;
+  let decodes = 0;
+  try {
+    performance.now = () => clock;
+    Response.prototype.json = function (this: Response) {
+      decodes++;
+      clock += timeoutMs + 1;
+      return json.call(this);
+    };
+    const stream = new ReadableStream<Uint8Array>({ start(c) {
+      c.enqueue(new TextEncoder().encode('{"ok":true}')); c.close();
+    } });
+    const result = await readRequestJson(request(stream), 1024, timeoutMs);
+    assert.equal(decodes, 1, "the whole body must be read and decoded");
+    assert.equal(result.ok, false, "a decode that ends past the deadline must not succeed");
+    if (!result.ok) assert.equal(result.response.status, 408);
+  } finally {
+    Response.prototype.json = json;
+    if (ownNow) Object.defineProperty(performance, "now", ownNow);
+    else Reflect.deleteProperty(performance, "now");
+  }
+});
