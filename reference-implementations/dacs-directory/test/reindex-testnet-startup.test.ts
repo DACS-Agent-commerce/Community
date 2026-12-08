@@ -9,6 +9,7 @@ import Database from "better-sqlite3";
 
 const app = fileURLToPath(new URL("../", import.meta.url));
 const cli = new URL("../src/catalog/reindex.ts", import.meta.url).href;
+const coreUrl = new URL("../src/catalog/reindexCore.ts", import.meta.url).href;
 const storeUrl = new URL("../src/catalog/store.ts", import.meta.url).href;
 const fixtureUrl = new URL("./fixtures/kit-listing.ts", import.meta.url).href;
 const statusUrl = new URL("../app/api/dacs/status/route.ts", import.meta.url).href;
@@ -24,16 +25,17 @@ function snapshot(db: Database.Database): Record<string, unknown> {
     .all() as Array<{ name: string }>;
   return Object.fromEntries(tables.map(({ name }) => [name, db.prepare('SELECT * FROM "' + name + '"').all()]));
 }
-type Scenario = "network" | "missing-build" | "built-rpc" | "wrong-chain" | "unreadable-node" | "success" | "busy";
+type Scenario = "network" | "missing-build" | "built-rpc" | "wrong-chain" | "unreadable-node" | "nbsp-rpc" | "success" | "busy";
 
 function withCLI(scenario: Scenario, prior: boolean, inspect: (result: ReturnType<typeof spawnSync>,
   db: Database.Database, directory: string, env: NodeJS.ProcessEnv) => void,
-  options: { plain?: boolean; pending?: boolean } = {}): void {
+  options: { plain?: boolean; pending?: boolean; rejectStartup?: "error" | "non-stringifiable" } = {}): void {
   const directory = mkdtempSync(join(tmpdir(), "dacs-reindex-startup-"));
   const data = join(directory, "data");
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: "test", ...profile,
     DACS_DIRECTORY_DATA: data, TSX_TSCONFIG_PATH: join(app, "tsconfig.json") };
   if (scenario === "network" || scenario === "busy" || options.plain) env.DACS_DIRECTORY_NETWORK = "mainnet";
+  if (scenario === "nbsp-rpc") env.DEMOS_RPC = "\u00a0" + profile.DEMOS_RPC;
   if (scenario !== "missing-build") {
     const route = join(directory, ".next/server/app/.well-known/dacs-directory.json");
     mkdirSync(route, { recursive: true });
@@ -82,7 +84,16 @@ function withCLI(scenario: Scenario, prior: boolean, inspect: (result: ReturnTyp
       store.saveScanState({ ...store.loadScanState(), lastSeenTxId: 99 });
       writeFileSync(join(${JSON.stringify(directory)}, "dirty.json"), JSON.stringify((${snapshot.toString()})(db)));
     }
-    if (${scenario === "busy"}) {
+    if (${options.rejectStartup !== undefined}) {
+      const { reindexAll } = await import(${JSON.stringify(coreUrl)});
+      const failure = ${options.rejectStartup === "error"} ? new Error("unexpected startup failure detail") : Object.create(null);
+      try {
+        await store.withDataLock("reindex", () => reindexAll({ startupCheck: async () => { throw failure; } }));
+      } catch (error) {
+        console.error("reindex failed:", error?.message ?? error);
+        process.exitCode = 1;
+      }
+    } else if (${scenario === "busy"}) {
       await store.withDataLock("reindex", async () => {
         writeFileSync(join(${JSON.stringify(directory)}, "lease.json"), JSON.stringify(db.prepare("SELECT * FROM leases WHERE name='reindex'").get()));
         await import(${JSON.stringify(cli)});
@@ -207,4 +218,42 @@ test("busy testnet CLI skips without running its invalid-profile preflight or re
     assert.deepEqual(db.prepare("SELECT * FROM leases WHERE name='reindex'").get(), JSON.parse(readFileSync(join(directory, "lease.json"), "utf8")));
     assert.deepEqual(requests(directory), []);
   });
+});
+
+test("rejecting-startup-check-records-failure", async (t) => {
+  const cases: Array<[Scenario, "error" | "non-stringifiable" | undefined, RegExp]> = [
+    ["missing-build", "error", /startup check rejected/],
+    ["missing-build", "non-stringifiable", /startup check rejected/],
+    ["nbsp-rpc", undefined, /^refusing to start: DEMOS_RPC must not have leading or trailing whitespace$/],
+  ];
+  for (const prior of [false, true]) for (const [scenario, rejectStartup, reason] of cases) {
+    await t.test(`${rejectStartup ?? scenario}, ${prior ? "completed" : "empty"} history`, () => {
+      withCLI(scenario, prior, (result, db, directory, env) => {
+        assert.equal(result.status, 1, String(result.stderr));
+        const rows = db.prepare("SELECT * FROM scan_runs ORDER BY id").all() as Array<Record<string, unknown>>;
+        assert.equal(rows.length, prior ? 2 : 1, "exactly one new failed run");
+        if (prior) assert.equal(rows[0].status, "complete");
+        const run = rows.at(-1)!;
+        assert.equal(run.status, "failed");
+        assert.match(String(run.error), reason);
+        if (rejectStartup) assert.equal(run.error, "refusing to start: startup check rejected");
+        assert.equal(run.from_tx, 37);
+        assert.equal(run.to_tx, 37);
+        assert.equal(run.chain_tip, null);
+        assert.ok(typeof run.finished_at === "number" && run.finished_at >= Number(run.started_at));
+        for (const field of ["txs_scanned", "artifacts_observed", "rejected", "omitted_sellers", "omitted_bindings", "omitted_deals"]) assert.equal(run[field], 0, field);
+        assert.deepEqual(snapshot(db), JSON.parse(readFileSync(join(directory, "before.json"), "utf8")));
+        assert.equal((db.prepare("SELECT COUNT(*) AS n FROM leases").get() as { n: number }).n, 0);
+        const calls = requests(directory);
+        assert.deepEqual(calls, []);
+        const status = publicStatus(env, directory);
+        assert.equal(status.syncedToTx, 37);
+        assert.equal(status.indexer.lastRun.status, "failed");
+        assert.equal(status.indexer.lastRun.from_tx, 37);
+        assert.equal(status.indexer.lastRun.to_tx, 37);
+        assert.equal(Object.hasOwn(status.indexer.lastRun, "error"), false);
+        assert.doesNotMatch(JSON.stringify(status), /unexpected startup failure detail/);
+      }, { rejectStartup, pending: true });
+    });
+  }
 });

@@ -100,7 +100,12 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     throw new Error(error);
   }
   if (opts.startupCheck) {
-    const startup = await opts.startupCheck();
+    let startup: TestnetStartupCheck;
+    try {
+      startup = await opts.startupCheck();
+    } catch {
+      return refuse("refusing to start: startup check rejected");
+    }
     if (!startup.ok) return refuse(`refusing to start: ${startup.reason}`);
     log(`pinned chain ${startup.chainIdentity} confirmed`);
   }

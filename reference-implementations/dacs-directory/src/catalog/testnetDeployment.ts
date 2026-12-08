@@ -29,6 +29,8 @@ const normalizedRpc = (value: string): string => new URL(value).toString().repla
 
 function rpcRefusal(name: string, value: string | undefined): string | null {
   if (!value?.trim()) return `${name} must name the testnet RPC`;
+  // Catalog reads use DEMOS_RPC untrimmed (chain.ts, scan.ts), so padding is refused here, not at the first read.
+  if (value !== value.trim()) return `${name} must not have leading or trailing whitespace`;
   let url: URL;
   try {
     url = new URL(value.trim());

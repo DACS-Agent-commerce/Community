@@ -45,6 +45,31 @@ test("an RPC that names mainnet, is not https, carries a user or is missing is r
   }
 });
 
+test("an RPC with leading or trailing whitespace is refused before any node read", async () => {
+  const contacted: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    contacted.push(String(input instanceof Request ? input.url : input));
+    return node.fetch(input, init);
+  };
+  try {
+    for (const name of ["DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC"] as const) {
+      for (const value of [`\u00a0${profile[name]}`, `${profile[name]}\u00a0`, ` ${profile[name]}`, `${profile[name]}\t`, `${profile[name]}\n`]) {
+        const reason = `${name} must not have leading or trailing whitespace`;
+        assert.equal(testnetConfigRefusal({ ...profile, [name]: value }), reason, JSON.stringify(value));
+        process.env[name] = value;
+        try {
+          assert.deepEqual(await checkTestnetStartup(), { ok: false, reason }, JSON.stringify(value));
+        } finally {
+          process.env[name] = profile[name];
+        }
+      }
+    }
+    assert.deepEqual(contacted, []);
+  } finally {
+    globalThis.fetch = node.fetch;
+  }
+});
+
 test("a configured chain identity that is not an accepted chain identity is refused", () => {
   assert.match(String(testnetConfigRefusal({ ...profile, DEMOS_CHAIN_IDENTITY: "ab".repeat(32) })),
     /not an accepted chain identity/);

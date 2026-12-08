@@ -18,8 +18,9 @@ which performs the same compiled-manifest and testnet checks inside the `reindex
 data lease before any new scan work. Both refuse when:
 
 - `DACS_DIRECTORY_NETWORK` is not exactly `testnet` (`mainnet` included);
-- `DEMOS_RPC` or `NEXT_PUBLIC_DEMOS_RPC` is missing, is not a credential-free
-  `https` URL, or has a host label containing `mainnet`;
+- `DEMOS_RPC` or `NEXT_PUBLIC_DEMOS_RPC` is missing, has leading or trailing
+  whitespace, is not a credential-free `https` URL, or has a host label
+  containing `mainnet`;
 - the two RPC settings name different endpoints (this profile requires one
   endpoint for the server and public readers);
 - the compiled manifest advertises an RPC different from those settings;
