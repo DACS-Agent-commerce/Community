@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { rigSdk } from "./src/catalog/rigSdk.mjs";
 import { BROWSER_BUFFER_PROVISION, BROWSER_SHIM_FILES } from "./src/shims/browser-shim-files.mjs";
 
 /** @type {import('next').NextConfig} */
@@ -47,4 +49,25 @@ const nextConfig = {
     return config;
   },
 };
-export default nextConfig;
+// Keep prerendered pages and browser pins isolated in both directions.
+// Only the checked server may open a listener for a rig build.
+function rigConfig(phase) {
+  if (phase === "phase-development-server" ||
+      (phase === "phase-production-server" && process.argv[1] !== fileURLToPath(new URL("./scripts/serve-rig.ts", import.meta.url)))) {
+    throw new Error("rig requires npm run start:rig");
+  }
+  const profile = rigSdk().loadRigProfile(process.env.DACS_DIRECTORY_RIG_PROFILE);
+  const rpc = (process.env.DEMOS_RPC ?? profile.deployment.payload.endpoint).replace(/\/$/, "");
+  return {
+    ...nextConfig,
+    distDir: ".next-rig",
+    env: {
+      DACS_BUILD_RIG_HASH: profile.hash,
+      DACS_BUILD_RIG_CHAIN: profile.record.chainIdentity,
+      DACS_BUILD_RIG_PIN: profile.record.pinVersion,
+      DACS_BUILD_RIG_RPC: rpc,
+    },
+  };
+}
+
+export default process.env.DACS_DIRECTORY_NETWORK === "rig" ? Object.assign(rigConfig, nextConfig) : nextConfig;

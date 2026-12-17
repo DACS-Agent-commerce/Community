@@ -25,7 +25,7 @@ const envExample = () => Object.fromEntries(deployFile("directory.env.example").
   .filter((line) => /^[A-Z_]+=/.test(line)).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
 
 test("the profile refuses every network label but testnet, mainnet included", () => {
-  for (const network of [undefined, "", "mainnet", "devnet", "Testnet"]) {
+  for (const network of [undefined, "", "mainnet", "devnet", "Testnet", "rig"]) {
     const refusal = testnetConfigRefusal({ ...profile, DACS_DIRECTORY_NETWORK: network });
     assert.match(String(refusal), /DACS_DIRECTORY_NETWORK must be "testnet"/, String(network));
   }

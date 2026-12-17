@@ -6,7 +6,6 @@
  * the pinned chain. The node reports its own chain, so this detects a wrong
  * network rather than authenticating the node (see nodeDeployment.ts).
  */
-import { catalogNodeDeployment } from "./listingFinality.js";
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "./nodeDeployment.js";
 
 /** The only DACS_DIRECTORY_NETWORK value this profile accepts. */
@@ -92,6 +91,8 @@ export async function checkTestnetStartup(readBuiltRpc?: () => Promise<unknown>)
     }
   }
   try {
+    // Refuse the wrong selector before loading any optional profile or RPC.
+    const { catalogNodeDeployment } = await import("./listingFinality.js");
     const deployment = await catalogNodeDeployment(AbortSignal.timeout(STARTUP_CHAIN_CHECK_TIMEOUT_MS));
     return deployment.ok ? { ok: true, chainIdentity: deployment.chainIdentity } : { ok: false, reason: deployment.reason };
   } catch (error) {
