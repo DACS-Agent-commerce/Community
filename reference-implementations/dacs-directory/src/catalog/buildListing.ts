@@ -1,3 +1,4 @@
+import { demosRpc, directoryRig } from "./rig.js";
 /**
  * POST /api/dacs/build-listing — everything the wallet flow needs to publish
  * a listing, precomputed server-side:
@@ -70,7 +71,7 @@ const ATTESTED_PAYLOAD_UNSUPPORTED = "This browser publisher cannot prove the se
 
 const timedOut = (error: unknown): boolean =>
   error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 
 /**
  * The seller's current account nonce from the node. The reply is byte-bounded
@@ -373,8 +374,10 @@ return async function POST(req: NextRequest) {
     payPhase,
     { kind: delivery[0] },
   ];
+  const rig = directoryRig();
   const listing = {
     dacsVersion: "1",
+    ...(rig && { pinVersion: rig.stamp.pinVersion, chainIdentity: rig.stamp.chainIdentity }),
     listingId: serviceId,
     listingVersion,
     requiredCapabilities: ["SR-2"],

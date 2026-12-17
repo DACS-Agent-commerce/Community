@@ -1,3 +1,4 @@
+import { demosRpc } from "@/src/catalog/rig";
 import { storageResponseJson } from "@/src/catalog/artifactLimits";
 /**
  * GET /api/dacs/status — catalog freshness vs the chain.
@@ -16,7 +17,7 @@ import {
 import { chainResetRequired, chainResetThreshold, cursorAheadBy } from "@/src/catalog/chainContinuity";
 import { finalityRule, isTipId, readTipObservation, settledFromTip, tipUnchangedMs } from "@/src/catalog/scanFinality";
 
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 
 export const dynamic = "force-dynamic";
 

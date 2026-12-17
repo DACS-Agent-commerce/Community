@@ -1,3 +1,4 @@
+import { demosRpc } from "./rig.js";
 /**
  * Chain scanner — PASSIVE discovery. Walks the node's transaction history,
  * spots storage-program writes, and classifies anchored DACS artifacts by
@@ -33,7 +34,7 @@ import { contentHash } from "./canonical.js";
 import { deriveStorageAddress } from "./chain.js";
 import { finalityRule, isTipId, observeTip, settledTip, type TipObservation } from "./scanFinality.js";
 
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 const nonNegativeInt = (value: unknown, fallback: number): number => {
   const parsed = Number(value); return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 };

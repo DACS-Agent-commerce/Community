@@ -1,3 +1,4 @@
+import { directoryRig } from "./rig.js";
 /**
  * The Demos deployment this release was checked against.
  *
@@ -19,7 +20,7 @@ export const PINNED_DEMOS_CHAIN_IDENTITY = "d59b54c2f70305e03d3a7e4d469f38295ffe
 export const PINNED_DEMOS_NODE_BUILDS = ["61b8e75aa8db5e408c49e1c3a89db4d673f45578"];
 
 export function pinnedChainIdentity(configured = process.env.DEMOS_CHAIN_IDENTITY): string {
-  return (configured?.trim() || PINNED_DEMOS_CHAIN_IDENTITY).toLowerCase();
+  return directoryRig()?.stamp.chainIdentity ?? (configured?.trim() || PINNED_DEMOS_CHAIN_IDENTITY).toLowerCase();
 }
 
 /**
@@ -47,6 +48,16 @@ export function reportedNodeBuild(networkInfo: unknown): string | null {
 
 /** Return why the node's reported build is not pinned, or null when it is. */
 export function nodeBuildRejection(networkInfo: unknown, builds = pinnedNodeBuilds()): string | null {
+  const rig = directoryRig();
+  if (rig) {
+    const pin = rig.profile.deployment.payload;
+    const info = record(networkInfo);
+    const version = record(info?.nodeVersion);
+    return info?.chainId === rig.profile.signatureChainId && version?.commit === pin.commit &&
+      version.dirty === pin.dirty && version.version === pin.reportedVersion &&
+      (version.artifactSha256 === undefined || version.artifactSha256 === pin.artifactSha256)
+      ? null : "Demos node does not match the rig deployment";
+  }
   const build = reportedNodeBuild(networkInfo);
   if (build === null) return "Demos node reports no build identity";
   return builds.includes(build) ? null : `Demos node build ${build} is not pinned`;

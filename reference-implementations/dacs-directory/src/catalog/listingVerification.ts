@@ -1,3 +1,4 @@
+import { listingNetworkPin } from "./rig.js";
 import { canonicalize, contentHash, stripSignature } from "./canonical.js";
 import { legacyCanonicalize, legacyListingHash } from "./legacyListingHash.js";
 import {
@@ -241,6 +242,17 @@ async function verifyListingArtifact(
   resolveKey: ResolvePrimaryClaimKey,
   { canonicalize: serializeScope, hashScope, validateListing }: ScopeProfile = CURRENT_PROFILE,
 ): Promise<ListingVerificationResult> {
+  // Check before either serializer or legacy verification can admit a listing.
+  const rig = listingNetworkPin();
+  if (rig) {
+    const profile = record(raw.profile);
+    const pins = [raw.pinVersion, profile?.pinVersion].filter(value => value !== undefined);
+    const chains = [raw.chainIdentity, profile?.chainIdentity];
+    if (!pins.length || pins.some(pin => pin !== rig.pinVersion) ||
+        chains.some(chain => chain !== undefined && chain !== rig.chainIdentity)) {
+      return invalid("NORMATIVE_LISTING_INVALID");
+    }
+  }
   if (raw.signatures !== undefined) return invalid("LISTING_SIGNATURE_INVALID");
   // Select the profile before validating it. A failed current artifact must
   // never acquire the looser legacy contract by adding draft SDK fields.
