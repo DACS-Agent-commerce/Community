@@ -67,6 +67,7 @@ test("signed rig startup, catalog and drift refusals on the SDK loopback node", 
     await refused(env, /rig chain|rig deployment/);
     if (object === second) {
       await refused(env, /rig chain/, ["--import", "tsx", "src/catalog/reindex.ts"]);
+      await refused(env, /rig chain/, ["--import", "tsx", "scripts/check-node-contract.ts", "fixture"]);
     }
     object[field] = saved;
   }
