@@ -16,3 +16,8 @@ vendor/dacs-sdk/*
 !vendor/dacs-sdk/.dacs-sdk-revision
 !vendor/dacs-sdk/dist/
 !vendor/dacs-sdk/dist/**
+
+vendor/dacs-sdk-rig/
+vendor/.rig-sdk.*/
+.next-rig/
+data/.dacs-directory-network

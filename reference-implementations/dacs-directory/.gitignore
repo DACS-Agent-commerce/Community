@@ -16,3 +16,6 @@ playwright-report-hash/
 test-results/
 *.png
 tsconfig.tsbuildinfo
+
+.next-rig/
+data/.dacs-directory-network
