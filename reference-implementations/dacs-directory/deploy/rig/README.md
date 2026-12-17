@@ -1,0 +1,68 @@
+# Private Directory on host3
+
+**rig — not testnet**. Run this on the private four-node Demos rig with valueless coins. Keep the listener, RPC and catalog private. Leave the testnet service, timer and public reverse proxy alone. These checks detect node drift using self-reported data. They cannot authenticate the node or establish consensus.
+
+## Prepare a separate checkout
+
+Use the Node release in `.nvmrc` and run the commands below from `reference-implementations/dacs-directory`. Use the same signed profile file as the seller and buyer. Generate it with the rig SDK's `scripts/rig/make-profile.mjs` as described in its `docs/rig-mode.md`. Compare its SHA-256 with the operator's trusted digest before starting. The document carries its own trust roots. Preserve its canonical bytes and protect the file from replacement.
+
+Set the paths for this host. The example uses a sibling SDK checkout and a dedicated data directory per profile.
+
+```bash
+export DACS_DIRECTORY_NETWORK=rig
+export DACS_DIRECTORY_SDK_PATH="$(cd ../../../sdk-rig && pwd -P)"
+export DACS_DIRECTORY_RIG_PROFILE="$HOME/host3-rig/profile.json"
+digest=$(sha256sum "$DACS_DIRECTORY_RIG_PROFILE" | cut -d' ' -f1)
+export DACS_DIRECTORY_DATA="$HOME/host3-rig/directory-$digest"
+export DACS_DIRECTORY_HOST=127.0.0.1 PORT=3401
+export NEXT_PUBLIC_DIRECTORY_URL="http://127.0.0.1:$PORT"
+export NEXT_TELEMETRY_DISABLED=1
+unset DEMOS_RPC NEXT_PUBLIC_DEMOS_RPC DEMOS_CHAIN_IDENTITY DEMOS_NODE_BUILDS
+
+npm run check:node-runtime
+npm run setup
+npm run check:rig
+npm run build
+npm run check:rig -- --built
+```
+
+Setup retains the reviewed Directory reader and its compatibility patch. On a fresh checkout, the normal pinned SDK setup needs the Git remote or a packaged, digest-verified build at `vendor/dacs-sdk`. The rig-only setup also builds the trusted local SDK source in `vendor/dacs-sdk-rig` using its lockfile. It leaves the source checkout untouched. Local SDK selection is refused outside rig mode. The local path is needed only during setup.
+
+By default the RPC is the signed deployment endpoint. To use another approved node, set `DEMOS_RPC` to an exact origin from `rpcOrigins` before the build. If set, `NEXT_PUBLIC_DEMOS_RPC` must match. Only loopback and RFC 1918 address literals are allowed, including for the listener. HTTP is permitted for private RPC. The SDK rejects TP-1 and other refused identities and production chain names. It currently lists no production genesis hashes. An operator must independently establish that this is the private rig.
+
+## Start and index
+
+Keep the same environment in both shells. Run the server in the first shell.
+
+```bash
+npm run start:rig
+```
+
+In the second shell run one pass and inspect the manifest, catalog and status. Repeat the index command by hand or use the loop below in place of a timer. The server checks chain identity, the confirmed block prefix and the deployment before serving. Index writes repeat those checks before publication.
+
+```bash
+npm run index
+curl -fsS "$NEXT_PUBLIC_DIRECTORY_URL/.well-known/dacs-directory.json"
+curl -fsS "$NEXT_PUBLIC_DIRECTORY_URL/api/dacs/listings"
+curl -fsS "$NEXT_PUBLIC_DIRECTORY_URL/api/dacs/status"
+
+# Optional foreground timer. Stop with Ctrl-C.
+while npm run index; do sleep 300; done
+```
+
+A fresh rig has no demo registrations. Submit existing listing pointers through `/register`. Each signed listing must bind the SDK record's `pinVersion` (`rig/<digest>`) at the top level or in `profile.pinVersion`. Any accompanying chain identity must agree. Include the pin **before signing**. A seller's wire enrollment alone does not add fields to the Listing. Existing SDK policies for seller endpoints and buyer Directory origins still apply. A loopback catalog smoke test does not establish an end-to-end purchase.
+
+Pages and JSON envelopes show the label and digest. Signed Listing responses preserve their original body. Check `X-DACS-Label`, `X-DACS-Profile-Hash` and `X-DACS-Pin-Version` on those and on conditional responses. HTTP headers use the ASCII spelling `rig - not testnet`.
+
+Stop the server before replacing the profile. For a changed digest, use a fresh directory, rebuild and recheck. Keep the old profile with its state. Never remove the `.dacs-directory-network` stamp to reuse a directory. Rig refuses nonempty unstamped directories. Testnet adopts older unstamped state. Rig builds use `.next-rig` and the checked launcher. For testnet, return to its own checkout and follow [the testnet instructions](../testnet/DEPLOY-TESTNET.md).
+
+## Loopback smoke test
+
+After rig setup, run the SDK fake node with temporary state. It creates a disposable signed profile and tests drift, bad settings, profile separation and labeled responses without a host3 connection. The optional second command also replaces the local **rig build** and starts an ephemeral test server on loopback port 35473 (or `PORT`). Run it in a scratch checkout with that port free. Rebuild with the real profile before starting the rig again.
+
+```bash
+npm run test:rig
+DACS_RIG_SMOKE_BUILD=1 PORT=35473 npm run test:rig
+```
+
+The fake node supplies identity, build and block reads. It has no transaction history or seller and does not exercise a full index or purchase.

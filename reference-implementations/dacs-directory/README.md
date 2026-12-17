@@ -92,6 +92,12 @@ strictly party-bound bundles with verified references contribute to reputation.
 Re-run `npm run index` on a timer in deployment (the testnet units below run it every
 five minutes) — the catalog is a cache and re-verifies everything against chain each pass.
 
+### Private rig deployment
+
+The [host3 rig guide](./deploy/rig/README.md) covers the opt-in signed profile,
+private listener, separate catalog, manual indexing and SDK loopback smoke test.
+The default network remains testnet.
+
 ### Testnet server deployment
 
 [`deploy/testnet/`](./deploy/testnet/DEPLOY-TESTNET.md) holds systemd units for the web
