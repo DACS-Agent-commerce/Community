@@ -1,10 +1,11 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * GET /api/dacs/lookup?claim=<did>
  * Everything the catalog can already tell a registrant about their agent:
  * listings the scanner has seen (or derivable), on-chain identity proofs,
  * known deals. Registration becomes "confirm what we found", not data entry.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { parseCciRecord } from "@kynesyslabs/dacs/identity";
 import { readAnchorRecord } from "@/src/catalog/chain";
 import { gcrGetIdentities } from "@/src/catalog/gcr";
@@ -14,7 +15,7 @@ import { loadScanState } from "@/src/catalog/store";
 export async function GET(req: NextRequest) {
   const claim = req.nextUrl.searchParams.get("claim")?.trim();
   const hex = claim?.match(/([0-9a-fA-F]{64})$/)?.[1];
-  if (!claim || !hex) return NextResponse.json({ error: "need ?claim=<did or 0x-address>" }, { status: 400 });
+  if (!claim || !hex) return directoryJson({ error: "need ?claim=<did or 0x-address>" }, { status: 400 });
   const did = `did:demos:agent:${hex.toLowerCase()}`;
   const owner = `0x${hex}`;
 
@@ -43,5 +44,5 @@ export async function GET(req: NextRequest) {
     proofs = record.web2.map((c) => ({ platform: c.platform, handle: c.handle }));
   } catch { /* identity service hiccup — registration still works */ }
 
-  return NextResponse.json({ did, listings, dealCount, proofs });
+  return directoryJson({ did, listings, dealCount, proofs });
 }

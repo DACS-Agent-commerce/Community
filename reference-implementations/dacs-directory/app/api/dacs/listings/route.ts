@@ -1,10 +1,11 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * GET /api/dacs/listings — §6.3.6 catalog search endpoint.
  * Normative filters plus q/profile directory extensions.
  */
 
 import { catalogScanProgress } from "@/src/catalog/freshness";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { discoveryListing, primaryClaimMatches, sellerIdentity } from "@/src/catalog/discovery";
 import { loadCatalog } from "@/src/catalog/store";
 import { parsePagination } from "@/src/catalog/pagination";
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
   const unavailableQuery = unavailableMetricQuery(q);
   if (unavailableQuery) {
-    return NextResponse.json({ error: unavailableQuery }, { status: 400 });
+    return directoryJson({ error: unavailableQuery }, { status: 400 });
   }
   const category = q.get("category");
   const rail = q.get("rail");
@@ -36,17 +37,17 @@ export async function GET(req: NextRequest) {
   const identityTier = q.get("identityTier");
   // DACS-1 §6.3.6 priceMax is a decimal, compared exactly with the decimal-string priceHint.
   if (priceMaxParam !== null && (priceMax === null || !scaledDecimals([priceMax]))) {
-    return NextResponse.json({ error: "priceMax is outside its allowed range" }, { status: 400 });
+    return directoryJson({ error: "priceMax is outside its allowed range" }, { status: 400 });
   }
   if (profile && !(artifactProfiles as readonly string[]).includes(profile)) {
-    return NextResponse.json({ error: "unsupported artifact profile" }, { status: 400 });
+    return directoryJson({ error: "unsupported artifact profile" }, { status: 400 });
   }
   if (identityTier && !["institutional", "verified", "self-declared"].includes(identityTier)) {
-    return NextResponse.json({ error: "unsupported identityTier" }, { status: 400 });
+    return directoryJson({ error: "unsupported identityTier" }, { status: 400 });
   }
   const pagination = parsePagination(q.get("limit"), q.get("cursor"));
   if (!pagination.ok) {
-    return NextResponse.json({ error: pagination.error }, { status: 400 });
+    return directoryJson({ error: pagination.error }, { status: 400 });
   }
   const { limit, cursor } = pagination;
 

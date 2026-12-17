@@ -1,3 +1,4 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * GET /api/dacs/artifact?ref=<address>        — read a raw anchored artifact
  * GET /api/dacs/artifact?owner=<claim>&name=… — read via owner-scoped derivation
@@ -11,7 +12,7 @@
  * answers; an unreachable, slow or failing node is `unavailable` with HTTP 503,
  * never an empty 200, so callers cannot mistake an outage for an absent artifact.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { readAnchorResult } from "@/src/catalog/chain";
 import { resolveProgramAddress } from "@/src/catalog/store";
 
@@ -23,13 +24,13 @@ export async function GET(req: NextRequest) {
   if (!ref && owner && name) {
     ref = resolveProgramAddress(owner, name);
     if (!ref) {
-      return NextResponse.json({ error: "more than one program uses this owner and name; the artifact is indeterminate" }, { status: 409 });
+      return directoryJson({ error: "more than one program uses this owner and name; the artifact is indeterminate" }, { status: 409 });
     }
   }
-  if (!ref) return NextResponse.json({ error: "need ?ref= or ?owner=&name=" }, { status: 400 });
+  if (!ref) return directoryJson({ error: "need ?ref= or ?owner=&name=" }, { status: 400 });
   const read = await readAnchorResult(ref);
   if (read.status === "unavailable") {
-    return NextResponse.json({ error: "the node could not be read; the artifact is indeterminate", ref, status: read.status, reason: read.reason, value: null }, { status: 503 });
+    return directoryJson({ error: "the node could not be read; the artifact is indeterminate", ref, status: read.status, reason: read.reason, value: null }, { status: 503 });
   }
-  return NextResponse.json({ ref, status: read.status, value: read.status === "present" ? read.record.data : null });
+  return directoryJson({ ref, status: read.status, value: read.status === "present" ? read.record.data : null });
 }

@@ -1,3 +1,4 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * POST /api/dacs/confirm-listing — independently read and verify a listing
  * after the wallet broadcasts its StorageProgram transaction.
@@ -10,7 +11,7 @@
  * verified, so DACS-1 LP-1 is not met and the response never confirms the
  * publication for registration.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { listingAddress } from "../../../../src/catalog/canonical.js";
 import { readAnchorRecord } from "@/src/catalog/chain";
 import { observeListingAnchorInclusion } from "@/src/catalog/listingFinality";
@@ -46,18 +47,18 @@ export async function POST(req: NextRequest) {
     !Number.isSafeInteger(body.listingVersion) || Number(body.listingVersion) < 1 ||
     typeof body.transactionRef !== "string" || !/^[0-9a-fA-F]{64}$/.test(body.transactionRef)
   ) {
-    return NextResponse.json({ error: "invalid listing confirmation coordinates" }, { status: 400 });
+    return directoryJson({ error: "invalid listing confirmation coordinates" }, { status: 400 });
   }
 
   const anchored = await readAnchorRecord(body.anchorAddress);
   if (!anchored) {
-    return NextResponse.json({ confirmed: false, state: "not-visible" }, { status: 202 });
+    return directoryJson({ confirmed: false, state: "not-visible" }, { status: 202 });
   }
   if (
     anchored.programName !== body.programName ||
     canonicalOwner(anchored.owner ?? "") !== canonicalOwner(body.sellerClaim)
   ) {
-    return NextResponse.json(
+    return directoryJson(
       { confirmed: false, state: "binding-mismatch", error: "anchor coordinates do not bind to this seller publication" },
       { status: 409 },
     );
@@ -72,7 +73,7 @@ export async function POST(req: NextRequest) {
     verified.scope.listingId !== body.listingId ||
     verified.scope.listingVersion !== body.listingVersion
   ) {
-    return NextResponse.json(
+    return directoryJson(
       { confirmed: false, state: "verification-failed", error: "anchored listing failed signature, identity, hash, or tuple verification" },
       { status: 409 },
     );
@@ -94,19 +95,19 @@ export async function POST(req: NextRequest) {
       : undefined,
   });
   if (inclusion.status === "pending") {
-    return NextResponse.json(
+    return directoryJson(
       { confirmed: false, state: "inclusion-pending", reason: inclusion.reason },
       { status: 202 },
     );
   }
   if (inclusion.status === "rejected") {
-    return NextResponse.json(
+    return directoryJson(
       { confirmed: false, state: "inclusion-failed", error: inclusion.reason },
       { status: 409 },
     );
   }
 
-  return NextResponse.json({
+  return directoryJson({
     confirmed: false,
     state: "finality-unverified",
     error: "the configured Demos node reports this write as included, but the Directory cannot verify Demos finality (DACS-1 LP-1), so it does not register the listing",

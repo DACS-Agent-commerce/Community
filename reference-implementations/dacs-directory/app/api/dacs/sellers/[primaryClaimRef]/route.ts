@@ -1,8 +1,9 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * GET /api/dacs/sellers/{primaryClaimRef} — §6.3.6 seller view:
  * Listings, identity, observed history and unavailable testnet metrics.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { discoveryListing } from "@/src/catalog/discovery";
 import { withDirectoryTransactionReadiness } from "@/src/catalog/inspection";
 import { loadCatalog } from "@/src/catalog/store";
@@ -23,7 +24,7 @@ export async function GET(
   // before matching. Non-canonical key material stays raw and simply misses.
   const claim = canonicalDemosAgentClaim(raw) ?? raw;
   const seller = loadCatalog().sellers.find((s) => s.primaryClaim === claim);
-  if (!seller) return NextResponse.json({ error: "seller not found" }, { status: 404 });
+  if (!seller) return directoryJson({ error: "seller not found" }, { status: 404 });
   const origin = requestBaseUrl(req);
   return catalogJson(req, {
     listings: seller.listings.filter(discoveryListing).map(withDirectoryTransactionReadiness),

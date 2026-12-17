@@ -1,3 +1,4 @@
+import { directoryRig } from "@/src/catalog/rig";
 import "./globals.css";
 import localFont from "next/font/local";
 import Link from "next/link";
@@ -37,6 +38,7 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const stamp = directoryRig()?.stamp;
   return (
     // suppressHydrationWarning: the no-flicker script sets data-theme before
     // React hydrates — an intentional server/client attribute diff.
@@ -49,6 +51,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           }}
         />
         <a className="skip-link" href="#main-content">Skip to content</a>
+        {stamp && (
+          <aside style={{ background: "#ffda79", color: "#271a00", padding: "0.65rem 1rem", textAlign: "center", overflowWrap: "anywhere" }}>
+            <strong>{stamp.label}</strong> · Profile SHA-256 <code>{stamp.hash}</code>
+          </aside>
+        )}
         <SiteNav />
         <main id="main-content">{children}</main>
         <footer className="footer">
