@@ -112,7 +112,13 @@ if [ "${DACS_SKIP_APP_INSTALL:-0}" != "1" ]; then
 fi
 # Seed the (gitignored, runtime-mutated) registrations file from the example
 # so a fresh clone has demo data without the file churning in git.
-if [ "$network" != rig ] && [ ! -e data/.dacs-directory-network ] && [ ! -f data/registrations.json ] && [ -f data/registrations.example.json ]; then
+stamp=data/.dacs-directory-network
+if [[ "$network" = testnet && ! -f data/registrations.json && -f data/registrations.example.json ]] &&
+  [[ ! -e "$stamp" || ( -f "$stamp" && ! -L "$stamp" && "$(<"$stamp")" = testnet ) ]]; then
   cp data/registrations.example.json data/registrations.json
 fi
-echo "setup complete — npm run index (seed/refresh catalog), then npm run dev"
+if [[ "$network" = rig ]]; then
+  echo "setup complete — npm run check:rig, npm run build, then npm run start:rig"
+else
+  echo "setup complete — npm run index (seed/refresh catalog), then npm run dev"
+fi

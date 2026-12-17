@@ -4,6 +4,17 @@ import { join } from "node:path";
 import { DATA_DIR_MODE } from "./dataFolderMode.js";
 import { directoryRig } from "./rig.js";
 
+/** A startup check may inspect an existing stamp without creating state. */
+export function matchingDataStamp(dir: string, expected: string): boolean {
+  const stamp = join(dir, ".dacs-directory-network");
+  const stat = lstatSync(stamp, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isFile() || stat.size !== expected.length || readFileSync(stamp, "utf8") !== expected) {
+    throw new Error("DACS_DIRECTORY_DATA network or rig profile mismatch");
+  }
+  return true;
+}
+
 // Claim the directory before opening SQLite, importing legacy JSON or reading
 // the indexer seed. Old unstamped state implicitly belongs to testnet.
 export function ensureDataNetwork(dir: string): void {
@@ -12,14 +23,7 @@ export function ensureDataNetwork(dir: string): void {
   const expected = rig?.stamp.pinVersion ?? "testnet";
   mkdirSync(dir, { recursive: true, mode: DATA_DIR_MODE });
   const stamp = join(dir, ".dacs-directory-network");
-  const check = () => {
-    const stat = lstatSync(stamp, { throwIfNoEntry: false });
-    if (!stat) return false;
-    if (!stat.isFile() || stat.size !== expected.length || readFileSync(stamp, "utf8") !== expected) {
-      throw new Error("DACS_DIRECTORY_DATA network or rig profile mismatch");
-    }
-    return true;
-  };
+  const check = () => matchingDataStamp(dir, expected);
   if (check()) return;
   if (rig && readdirSync(dir).length > 0) {
     if (check()) return;

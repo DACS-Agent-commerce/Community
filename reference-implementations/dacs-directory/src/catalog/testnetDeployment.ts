@@ -6,6 +6,7 @@
  * the pinned chain. The node reports its own chain, so this detects a wrong
  * network rather than authenticating the node (see nodeDeployment.ts).
  */
+import { matchingDataStamp } from "./dataNetwork.js";
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "./nodeDeployment.js";
 
 /** The only DACS_DIRECTORY_NETWORK value this profile accepts. */
@@ -79,6 +80,11 @@ export type TestnetStartupCheck = { ok: true; chainIdentity: string } | { ok: fa
 export async function checkTestnetStartup(readBuiltRpc?: () => Promise<unknown>): Promise<TestnetStartupCheck> {
   const refusal = testnetConfigRefusal(process.env);
   if (refusal) return { ok: false, reason: refusal };
+  try {
+    matchingDataStamp(process.env.DACS_DIRECTORY_DATA ?? "data", TESTNET_NETWORK);
+  } catch {
+    return { ok: false, reason: "DACS_DIRECTORY_DATA has a non-testnet or unreadable network stamp" };
+  }
   if (readBuiltRpc) {
     try {
       const builtRpc = await readBuiltRpc();

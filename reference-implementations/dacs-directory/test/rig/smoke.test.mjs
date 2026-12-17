@@ -37,6 +37,11 @@ test("signed rig startup, catalog and drift refusals on the SDK loopback node", 
   await refused({ ...env, DEMOS_CHAIN_IDENTITY: "f".repeat(64) }, /disagrees/);
   await refused({ ...env, DACS_DIRECTORY_NETWORK: "testnet" }, /network or rig profile mismatch/,
     ["--import", "tsx", "--input-type=module", "-e", 'import "./src/catalog/store.ts"']);
+  await refused({ ...env, DACS_DIRECTORY_NETWORK: "testnet", DEMOS_RPC: "https://rpc.example.org",
+    NEXT_PUBLIC_DEMOS_RPC: "https://rpc.example.org" }, /non-testnet or unreadable network stamp/,
+    ["--import", "tsx", "scripts/check-testnet-deployment.ts"]);
+  await refused(env, /no command line overrides/,
+    ["--import", "tsx", "scripts/serve-rig.ts", "--hostname", "0.0.0.0"]);
   const marker = join(dir, ".dacs-directory-network");
   for (const stamp of ["testnet", "rig/" + "f".repeat(64)]) {
     await writeFile(marker, stamp);
@@ -60,6 +65,9 @@ test("signed rig startup, catalog and drift refusals on the SDK loopback node", 
     const saved = object[field];
     object[field] = value;
     await refused(env, /rig chain|rig deployment/);
+    if (object === second) {
+      await refused(env, /rig chain/, ["--import", "tsx", "src/catalog/reindex.ts"]);
+    }
     object[field] = saved;
   }
   if (process.env.DACS_RIG_SMOKE_BUILD === "1") await checkWeb(env, second);
