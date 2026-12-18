@@ -1,4 +1,5 @@
-import { demosRpc } from "./rig.js";
+import { listingCreateProof } from "./rigListingCreate.js";
+import { directoryRig, demosRpc } from "./rig.js";
 /**
  * Chain scanner — PASSIVE discovery. Walks the node's transaction history,
  * spots storage-program writes, and classifies anchored DACS artifacts by
@@ -42,6 +43,7 @@ const nonNegativeInt = (value: unknown, fallback: number): number => {
 export interface ScannedArtifacts {
   /** listing anchor address → owner address */
   listings: Map<string, string>;
+  rigListingCreates?: Record<string, string>;
   /** buyer owner + jobId (discoveredDealKey) → discovered deal (buyer-anchored bundle + owners) */
   deals: Map<string, RegisteredDeal & { sellerFromAgreement?: string }>;
   /** owner + programName → observed native address. */
@@ -491,6 +493,8 @@ export async function scanChain(
   const addresses = new Set<string>();
   for (const locator of opts.retryLocators ?? []) if (/^stor-[0-9a-f]{40}$/.test(locator)) addresses.add(locator);
   const writeCandidates: StorageWriteCandidate[] = [];
+  const rig = directoryRig();
+  const rigListingCreates: Record<string, string> = Object.create(null);
   const revocationCreates = new Map<string, { listingHash: string; marker: Record<string, unknown> }>();
   let scanned = 0;
   let highestTxId = since;
@@ -546,7 +550,13 @@ export async function scanChain(
       const transaction = objectValue(tx);
       const envelope = transaction?.status === "confirmed" && transaction.type === "storageProgram" ? parsedObject(transaction.content) : null;
       const candidate = storageWriteCandidate(tx, envelope);
-      if (candidate) writeCandidates.push(candidate);
+      if (candidate) {
+        writeCandidates.push(candidate);
+        if (rig && envelope) {
+          const proof = listingCreateProof(rig, candidate.locator, envelope);
+          if (proof) rigListingCreates[candidate.locator] = proof;
+        }
+      }
       const unread = unreadRevocationCreate(tx, envelope);
       if (unread && !revocationCreates.has(unread.locator)) revocationCreates.set(unread.locator, unread);
     }
@@ -714,7 +724,7 @@ export async function scanChain(
   }
 
   // Transactions are walked newest first; candidates queue in chain order.
-  return { listings, deals, programs,
+  return { listings, deals, programs, ...(rig && { rigListingCreates }),
     revocations: new Map([...revocations].map(([hash, candidates]) => [hash, [...candidates].reverse()])),
     unreadRevocationMarkers, bundleBindings, bundleBindingOverflow, omittedBindings,
     txsScanned: scanned, highestTxId, complete, chainTip: observedTip, observedTip, tipObservation, observations, failures, scanError };

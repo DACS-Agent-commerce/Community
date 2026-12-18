@@ -9,7 +9,8 @@ import { directoryJson } from "@/src/catalog/networkResponse";
 import { NextRequest } from "next/server";
 import { readAnchorRecord } from "@/src/catalog/chain";
 import { loadCatalog } from "@/src/catalog/store";
-import { listingTitle, ownerClaim, verifyStoredListing } from "@/src/catalog/listingVerification";
+import { verifyIndexedListing } from "@/src/catalog/indexedListing";
+import { listingTitle, ownerClaim } from "@/src/catalog/listingVerification";
 
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
   }
   const address = summary.anchor.locator;
   const anchored = await readAnchorRecord(address);
-  const verified = anchored ? await verifyStoredListing(anchored.data, address) : null;
+  const verified = anchored ? await verifyIndexedListing(anchored, address) : null;
   const valid = !!verified && verified.contentHash === summary.contentHash && ownerClaim(anchored?.owner) === claim.toLowerCase();
   return directoryJson({
     address,

@@ -36,6 +36,8 @@ import {
   ownerClaim,
   REVOCATION_VERIFICATIONS_PER_PASS,
   verifyStoredListingResult,
+  verifyAnchoredListingResult,
+  listingSellerEndpoint,
   type RevocationCandidateProgress,
 } from "./listingVerification.js";
 import { summaryPublicationRefusal } from "./discovery.js";
@@ -86,7 +88,6 @@ import {
   resolveBundleSide,
   verifyBundleBinding,
 } from "./bundleBinding.js";
-import { safePublicEndpoint } from "./publicEndpoint.js";
 import { legacySessionAnchorName } from "./legacySessionAnchorName.js";
 import { deriveIdentityTier, type ResolveRecipe } from "./identityVerification.js";
 import {
@@ -293,7 +294,7 @@ export async function indexRegistration(
   for (const anchor of reg.listingAnchors) {
     const read = await readAnchorResult(anchor);
     const anchored = read.status === "present" ? read.record : null;
-    const verification = anchored ? await verifyStoredListingResult(anchored.data, anchor) : null;
+    const verification = anchored ? await verifyAnchoredListingResult(anchored, anchor, scanState.rigListingCreates?.[anchor]) : null;
     const evidence: ListingAnchorEvidence = !anchored || !verification ? { kind: "unread" }
       : !verification.ok ? { kind: "invalid", code: verification.code }
       : { kind: "verified", contentHash: verification.value.contentHash,
@@ -452,7 +453,7 @@ export async function indexRegistration(
       anchor: { kind: "storage-program", locator: anchor },
       seller: { primaryClaim: summaryClaim, displayName },
       artifactProfile: verified.profile,
-      publicEndpoint: safePublicEndpoint(signedSeller?.publicEndpoint),
+      publicEndpoint: listingSellerEndpoint(signedSeller?.publicEndpoint),
       offering: {
         title: presentation.title,
         // Strip the [github:<login>] claim-tag (the interim identity carrier

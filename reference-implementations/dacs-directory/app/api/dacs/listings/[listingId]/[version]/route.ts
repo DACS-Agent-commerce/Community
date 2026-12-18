@@ -7,7 +7,7 @@ import {
   readCounterpartyEvidenceFixtureAnchor,
   verifyCounterpartyEvidenceFixtureListing,
 } from "@/src/catalog/counterpartyEvidence";
-import { verifyStoredListing } from "@/src/catalog/listingVerification";
+import { verifyIndexedListing } from "@/src/catalog/indexedListing";
 import { sellerIdentity } from "@/src/catalog/discovery";
 import { catalogJson, claimQuery } from "@/src/catalog/http";
 import { inspectServicePath, servicePath } from "@/src/catalog/inspection";
@@ -56,7 +56,7 @@ export async function GET(
     return directoryJson({ error, reason }, { status: 503 });
   }
   const raw = read.status === "present" ? read.record.data : null;
-  const verified = raw ? await verifyStoredListing(raw, hit.anchor.locator) : null;
+  const verified = read.status === "present" ? await verifyIndexedListing(read.record, hit.anchor.locator) : null;
   if (!verified || verified.contentHash !== hit.contentHash) {
     return directoryJson({ error: "listing anchor failed verification" }, { status: 502 });
   }

@@ -9,7 +9,8 @@ import { NextRequest } from "next/server";
 import { parseCciRecord } from "@kynesyslabs/dacs/identity";
 import { readAnchorRecord } from "@/src/catalog/chain";
 import { gcrGetIdentities } from "@/src/catalog/gcr";
-import { listingTitle, ownerClaim, verifyStoredListing } from "@/src/catalog/listingVerification";
+import { verifyIndexedListing } from "@/src/catalog/indexedListing";
+import { listingTitle, ownerClaim } from "@/src/catalog/listingVerification";
 import { loadScanState } from "@/src/catalog/store";
 
 export async function GET(req: NextRequest) {
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
   for (const [address, o] of Object.entries(state.listings)) {
     if (o.toLowerCase() !== owner.toLowerCase()) continue;
     const anchored = await readAnchorRecord(address);
-    const verified = anchored ? await verifyStoredListing(anchored.data, address) : null;
+    const verified = anchored ? await verifyIndexedListing(anchored, address) : null;
     // The scanned pointer is a hint: the anchor's owner and the Listing's own seller must both be this claim.
     if (verified && verified.sellerClaim === did && ownerClaim(anchored?.owner) === did) {
       listings.push({ address, title: listingTitle(verified) });

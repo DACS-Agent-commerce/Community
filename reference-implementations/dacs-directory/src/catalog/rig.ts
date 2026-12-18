@@ -10,6 +10,7 @@ interface RigSdk {
     blockTwoHash: string;
     signatureChainId: number;
     rpcOrigins: readonly string[];
+    sellerOrigins: readonly string[];
     record: { pinVersion: string; chainIdentity: string };
     deployment: { payload: { endpoint: string; commit: string; dirty: boolean; reportedVersion: string; artifactSha256: string } };
   };
@@ -54,9 +55,13 @@ export function demosRpc(): string {
   return directoryRig()?.rpc ?? (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
 }
 
-/** The browser verifies the same signed scope using only the two public pins. */
+/** Only public pins and the allowed seller origins enter the browser build. */
 export function listingNetworkPin() {
-  if (typeof window === "undefined") return directoryRig()?.stamp;
+  if (typeof window === "undefined") {
+    const rig = directoryRig();
+    return rig && { ...rig.stamp, sellerOrigins: rig.profile.sellerOrigins };
+  }
   const pinVersion = process.env.DACS_BUILD_RIG_PIN;
-  return pinVersion ? { pinVersion, chainIdentity: process.env.DACS_BUILD_RIG_CHAIN } : undefined;
+  return pinVersion ? { pinVersion, chainIdentity: process.env.DACS_BUILD_RIG_CHAIN,
+    sellerOrigins: (process.env.DACS_BUILD_RIG_SELLERS ?? "").split(",").filter(Boolean) } : undefined;
 }

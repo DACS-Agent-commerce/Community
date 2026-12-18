@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mock } from "node:test";
+import { canonicalize, sha256Hex } from "@kynesyslabs/dacs/canonical";
+
+// Verbatim request.content.exactCreate from the approved host3 CREATE.
+// The private operator profile was not exported. Supply its public facts at
+// the SDK loader boundary. smoke.test.mjs separately exercises real profiles.
+const bytes = readFileSync(new URL("../fixtures/host3-listing-create.json", import.meta.url), "utf8").trimEnd();
+const create = JSON.parse(bytes);
+const { data, metadata, storageAddress: address } = create;
+const pinVersion = "rig/7b813383018f73ac36675f8c9e00c25f4caa35bf00762f70a4a423cc1530e3e3";
+const chainIdentity = "7b72d682e09cc3c55702d82f4613ac6b4bbdefadaf7f9c0acb2faa75f140371e";
+const seller = data.signature.signer;
+const owner = "0x" + seller.slice(-64);
+const rpc = "http://127.0.0.1:64202";
+const sellerOrigins = ["http://127.0.0.1:8787"];
+const profile = {
+  hash: pinVersion.slice(4), record: { pinVersion, chainIdentity },
+  sellerOrigins, rpcOrigins: [rpc], directoryOrigins: ["http://127.0.0.1:8788"],
+  deployment: { payload: { endpoint: rpc + "/" } },
+};
+mock.module("../../src/catalog/rigSdk.mjs", {
+  namedExports: { rigSdk: () => ({ loadRigProfile: () => profile, privateRpcOrigin: () => true }) },
+});
+mock.method(Date, "now", () => data.seller.identity.presentedAt + 60_000);
+process.env.DACS_SCAN_FINALITY_DEPTH = "0";
+const { scanChain } = await import("../../src/catalog/scan.js");
+const { loadScanState, saveScanState } = await import("../../src/catalog/store.js");
+const { indexRegistration } = await import("../../src/catalog/indexer.js");
+const { verifyIndexedListing } = await import("../../src/catalog/indexedListing.js");
+const { verifyListing, verifyStoredListing, verifyAnchoredListingResult } = await import("../../src/catalog/listingVerification.js");
+
+assert.equal(canonicalize(create), bytes);
+assert.equal(Buffer.byteLength(canonicalize(data)), 1858);
+assert.equal(sha256Hex(canonicalize(data)), "78f4ffa20f5c745c74a3ea3efeb5209be928bdb36d69138c42d28875d35f097b");
+const native = { success: true, owner, programName: create.programName, storageAddress: address, metadata, data };
+const envelope = { from: owner, nonce: 1, type: "storageProgram", to: address, data: ["storageProgram", create] };
+const tx = { id: 1, status: "confirmed", blockNumber: 23, hash: "1".repeat(64), type: "storageProgram", to: address };
+let transaction = envelope;
+mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+  if (url === rpc + "/storage-program/" + address) return Response.json(native);
+  assert.equal(url, rpc + "/");
+  const [call] = JSON.parse(String(init?.body)).params;
+  assert.equal(call.message, "getTransactions");
+  return Response.json({ result: 200, response: [{ ...tx, content: JSON.stringify(transaction) }] });
+});
+const scan = await scanChain(null);
+assert.equal(scan.listings.get(address), owner);
+const proof = scan.rigListingCreates?.[address];
+assert.ok(proof);
+saveScanState({ ...loadScanState(), rigListingCreates: scan.rigListingCreates });
+const result = await indexRegistration({ primaryClaim: seller, displayName: "QA rig seller", listingAnchors: [address] },
+  undefined, async () => ({}));
+assert.equal(result.listings.length, 1);
+const [summary] = result.listings;
+assert.equal(summary.listingId, "qa-fixed-text-rig-20261218d");
+assert.equal(summary.version, 1);
+assert.equal(summary.contentHash, metadata.contentHash);
+assert.equal(summary.publicEndpoint, sellerOrigins[0]);
+assert.equal(summary.status, "active");
+assert.deepEqual((await verifyIndexedListing(native, address))?.listing, data);
+assert.equal(await verifyListing(data), null);
+assert.equal(await verifyStoredListing(data, address), null);
+assert.equal((await verifyAnchoredListingResult(native, address)).ok, false);
+for (const change of [
+  { owner: "0x" + "0".repeat(64) }, { storageAddress: "stor-" + "0".repeat(40) }, { programName: "other" },
+  { metadata: { ...metadata, networkBinding: {} } }, { data: { ...data, listingVersion: 2 } },
+]) {
+  assert.equal(await verifyIndexedListing({ ...native, ...change }, address), null);
+}
+sellerOrigins[0] += "/other";
+assert.equal(await verifyIndexedListing(native, address), null);
+sellerOrigins[0] = data.seller.publicEndpoint;
+
+for (const change of [
+  { pinVersion: "rig/" + "f".repeat(64) }, { chainIdentity: "f".repeat(64) },
+  { endpoint: "http://127.0.0.1:64203/" }, { transportAuthority: "other" }, { bindingId: "0".repeat(64) },
+]) {
+  const networkBinding = { ...metadata.networkBinding, ...change };
+  if (!("bindingId" in change)) {
+    const { bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority } = networkBinding;
+    networkBinding.bindingId = sha256Hex(JSON.stringify([bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority]));
+  }
+  const altered = { ...create, metadata: { ...metadata, networkBinding } };
+  transaction = { ...envelope, data: ["storageProgram", altered] };
+  assert.equal((await scanChain(null)).rigListingCreates?.[address], undefined);
+}
+for (const altered of [{ ...create, operation: "WRITE_STORAGE" }, { ...create, metadata: {} }]) {
+  transaction = { ...envelope, data: ["storageProgram", altered] };
+  assert.equal((await scanChain(null)).rigListingCreates?.[address], undefined);
+}

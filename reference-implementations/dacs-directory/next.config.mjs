@@ -66,6 +66,7 @@ function rigConfig(phase) {
       DACS_BUILD_RIG_CHAIN: profile.record.chainIdentity,
       DACS_BUILD_RIG_PIN: profile.record.pinVersion,
       DACS_BUILD_RIG_RPC: rpc,
+      DACS_BUILD_RIG_SELLERS: profile.sellerOrigins.join(","),
     },
   };
 }

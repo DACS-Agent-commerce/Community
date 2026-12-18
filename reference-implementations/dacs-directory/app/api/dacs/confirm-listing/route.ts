@@ -15,7 +15,7 @@ import { NextRequest } from "next/server";
 import { listingAddress } from "../../../../src/catalog/canonical.js";
 import { readAnchorRecord } from "@/src/catalog/chain";
 import { observeListingAnchorInclusion } from "@/src/catalog/listingFinality";
-import { verifyStoredListing } from "@/src/catalog/listingVerification";
+import { verifyIndexedListing } from "@/src/catalog/indexedListing";
 import { rateLimit, readRequestJson } from "@/src/catalog/security";
 
 function canonicalOwner(value: string): string | null {
@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const verified = await verifyStoredListing(anchored.data, body.anchorAddress);
+  const verified = await verifyIndexedListing(anchored, body.anchorAddress);
   if (
     !verified ||
     verified.profile !== "dacs-v0.1" ||

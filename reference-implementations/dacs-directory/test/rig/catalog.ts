@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
-import { contentHash } from "@kynesyslabs/dacs/canonical";
+import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { kitListing, kitSeller } from "../fixtures/kit-listing.js";
-import { verifyListing, verifyStoredListing } from "../../src/catalog/listingVerification.js";
+import { deriveStorageAddress } from "../../src/catalog/chain.js";
+import { listingCreateProof } from "../../src/catalog/rigListingCreate.js";
+import { verifyAnchoredListingResult, verifyListing, verifyStoredListing } from "../../src/catalog/listingVerification.js";
 import { catalogJson } from "../../src/catalog/http.js";
 import { directoryRig } from "../../src/catalog/rig.js";
 import { GET as manifest } from "../../app/.well-known/dacs-directory.json/route.js";
@@ -15,7 +17,7 @@ assert.equal(stamp.hash, process.env.EXPECTED_HASH);
 assert.equal(stamp.pinVersion, "rig/" + stamp.hash);
 assert.equal(stamp.label, "rig — not testnet");
 const seller = kitSeller(19);
-const { signature, ...scope } = kitListing(seller, { notBefore: Date.now() - 1000 });
+const { signature, ...scope } = kitListing(seller, { notBefore: Date.now() - 1000, publicEndpoint: "http://127.0.0.1:8787" });
 function signed(fields: Record<string, unknown>) {
   const draft = { ...scope, ...fields };
   return { ...draft, signature: { algorithm: "ed25519", signer: seller.claim, value: seller.sign("dacs-listing:v1:", contentHash(draft)) } };
@@ -30,6 +32,36 @@ for (const fields of [{}, { pinVersion: "rig/" + "f".repeat(64) },
   assert.equal(await verifyListing(wrong), null);
   assert.equal(await verifyStoredListing(wrong, "stor-" + "0".repeat(40)), null);
 }
+
+// Exercise CREATE-based admission with an actual SDK-verified profile
+// and valid test signatures, including contradictions signed by the seller.
+const rig = directoryRig()!;
+const programName = "dacs1:listing:test";
+const address = deriveStorageAddress(seller.owner, programName, 1, "");
+const fields = ["dacs-demos-network-binding/v1", "demos-testnet", stamp.chainIdentity, stamp.pinVersion,
+  rig.rpc + "/", "dacs-seller-tp1-node"];
+const [bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority] = fields;
+const networkBinding = { bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority,
+  bindingId: sha256Hex(JSON.stringify(fields)) };
+async function admit(extra: Record<string, unknown>, corruptSignature = false) {
+  const data = signed(extra);
+  if (corruptSignature) data.signature.value = seller.sign("dacs-listing:v1:", "0".repeat(64));
+  const metadata = { artifactKind: "Listing", networkBinding, contentHash: contentHash(data),
+    envelopeHash: sha256Hex(canonicalize(data)) };
+  const write = { operation: "CREATE_STORAGE_PROGRAM", storageAddress: address, programName, salt: "", metadata, data };
+  const proof = listingCreateProof(rig, address, { from: seller.owner, nonce: 1, data: ["storageProgram", write] });
+  assert.ok(proof);
+  return verifyAnchoredListingResult({ ...write, owner: seller.owner }, address, proof);
+}
+assert.ok((await admit({})).ok);
+assert.deepEqual(await admit({}, true), { ok: false, code: "LISTING_SIGNATURE_INVALID" });
+assert.ok((await admit({ pinVersion, profile: { chainIdentity } })).ok);
+for (const fields of [
+  { profile: { pinVersion: "rig/" + "f".repeat(64) } }, { chainIdentity: "f".repeat(64) },
+  { pinVersion, networkBinding: { chainIdentity: "f".repeat(64) } }, { padding: "x".repeat(16_384) },
+  ...["http://127.0.0.1:8788", "http://127.0.0.1:8787/path", "http://user@127.0.0.1:8787"]
+    .map(publicEndpoint => ({ seller: { ...scope.seller as object, publicEndpoint } })),
+]) assert.equal((await admit(fields)).ok, false);
 
 const req = new NextRequest("http://127.0.0.1/api/dacs/listings");
 const discovery = await manifest(req);

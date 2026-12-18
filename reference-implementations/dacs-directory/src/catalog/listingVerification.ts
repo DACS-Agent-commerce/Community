@@ -1,4 +1,6 @@
-import { listingNetworkPin } from "./rig.js";
+import type { AnchorRecord } from "./chain.js";
+import { matchesListingCreate } from "./rigListingCreate.js";
+import { directoryRig, listingNetworkPin } from "./rig.js";
 import { canonicalize, contentHash, stripSignature } from "./canonical.js";
 import { legacyCanonicalize, legacyListingHash } from "./legacyListingHash.js";
 import {
@@ -121,6 +123,12 @@ function negotiableFloorIsPositive(pricing: Record<string, unknown>): boolean {
     negotiationBandFloorError({ amount: centre.amount }, pricing.minPct) === undefined;
 }
 
+export function listingSellerEndpoint(value: unknown): string | undefined {
+  const rig = listingNetworkPin();
+  if (!rig) return safePublicEndpoint(value);
+  return typeof value === "string" && rig.sellerOrigins.includes(value) ? value : undefined;
+}
+
 function withinDirectoryProfile(listing: Record<string, unknown>): boolean {
   const seller = record(listing.seller);
   const offering = record(listing.offering);
@@ -142,7 +150,7 @@ function withinDirectoryProfile(listing: Record<string, unknown>): boolean {
     pipeline.every((step) => step?.kind !== "negotiate-sealed-envelope" ||
       (validSelectionRule(record(step.parameters)?.selectionRule) && record(step.parameters)?.selectionRule === pricing?.selectionRule)) &&
     typeof offering?.category === "string" && /^[a-z0-9.-]{1,64}$/.test(offering.category) &&
-    (seller?.publicEndpoint === undefined || safePublicEndpoint(seller.publicEndpoint) !== undefined) &&
+    (seller?.publicEndpoint === undefined || listingSellerEndpoint(seller.publicEndpoint) !== undefined) &&
     (typeof conflictOfLawsRule !== "string" || !conflictOfLawsRule.startsWith("rule-ref:") || /^rule-ref:\S+$/.test(conflictOfLawsRule));
 }
 function verificationMethodFailure(raw: Record<string, unknown>): boolean {
@@ -241,6 +249,7 @@ async function verifyListingArtifact(
   raw: Record<string, unknown>,
   resolveKey: ResolvePrimaryClaimKey,
   { canonicalize: serializeScope, hashScope, validateListing }: ScopeProfile = CURRENT_PROFILE,
+  pinnedByCreate = false,
 ): Promise<ListingVerificationResult> {
   // Check before either serializer or legacy verification can admit a listing.
   const rig = listingNetworkPin();
@@ -251,10 +260,11 @@ async function verifyListingArtifact(
     return invalid("NORMATIVE_LISTING_INVALID");
   }
   if (rig) {
-    const pins = [raw.pinVersion, profile?.pinVersion].filter(value => value !== undefined);
-    const chains = [raw.chainIdentity, profile?.chainIdentity];
-    if (!pins.length || pins.some(pin => pin !== rig.pinVersion) ||
-        chains.some(chain => chain !== undefined && chain !== rig.chainIdentity)) {
+    const hasSignedPin = raw.pinVersion === rig.pinVersion || profile?.pinVersion === rig.pinVersion;
+    if ((!pinnedByCreate && !hasSignedPin) || designations.some(fields =>
+      (fields?.pinVersion !== undefined && fields.pinVersion !== rig.pinVersion) ||
+      (fields?.chainIdentity !== undefined && fields.chainIdentity !== rig.chainIdentity) ||
+      (fields?.network !== undefined && fields.network !== "rig" && fields.network !== "demos-testnet"))) {
       return invalid("NORMATIVE_LISTING_INVALID");
     }
   }
@@ -262,10 +272,17 @@ async function verifyListingArtifact(
   // Select the profile before validating it. A failed current artifact must
   // never acquire the looser legacy contract by adding draft SDK fields.
   if ("dacsVersion" in raw) {
-    // Validate the exact received bytes, as the pinned SDK reader does at step
-    // 1. CF-2 scheme-case leniency applies to standalone ClaimReference
-    // lookups, never to ClaimReferences inside a signed artifact.
-    if (!validateListing(raw)) {
+    // The pinned reader only knows HTTPS. For a signed rig origin, validate
+    // the optional endpoint here and the remaining shape with that reader.
+    // Size, signature, hashes and presentation always use the original scope.
+    let shape = raw;
+    const seller = record(raw.seller);
+    if (rig && seller?.publicEndpoint !== undefined) {
+      if (!listingSellerEndpoint(seller.publicEndpoint)) return invalid("NORMATIVE_LISTING_INVALID");
+      const { publicEndpoint, ...rest } = seller;
+      shape = { ...raw, seller: rest };
+    }
+    if (!validateListing(shape)) {
       return invalid(verificationMethodFailure(raw)
         ? "VERIFICATION_METHOD_INVALID"
         : "NORMATIVE_LISTING_INVALID");
@@ -386,6 +403,27 @@ export async function verifyListing(
 ): Promise<VerifiedListing | null> {
   const result = await verifyListingResult(raw, resolveKey);
   return result.ok ? result.value : null;
+}
+
+/** Native reads may also carry a profile binding from the settled CREATE.
+ * A loose document or user-provided locator alone never grants that authority. */
+export async function verifyAnchoredListingResult(
+  anchor: AnchorRecord, address: string, createProof?: string,
+): Promise<ListingVerificationResult> {
+  const rig = directoryRig();
+  const binding = record(anchor.metadata?.networkBinding);
+  if (!rig && typeof binding?.pinVersion === "string" && binding.pinVersion.startsWith("rig/")) {
+    return invalid("NORMATIVE_LISTING_INVALID");
+  }
+  if (rig && (createProof || anchor.metadata?.networkBinding !== undefined)) {
+    try {
+      if (createProof && matchesListingCreate(rig, address, anchor, createProof)) {
+        return await verifyListingArtifact(structuredClone(anchor.data), resolveDemosPrimaryClaimKey, CURRENT_PROFILE, true);
+      }
+    } catch { /* malformed anchor */ }
+    return invalid("NORMATIVE_LISTING_INVALID");
+  }
+  return verifyStoredListingResult(anchor.data, address);
 }
 
 /**

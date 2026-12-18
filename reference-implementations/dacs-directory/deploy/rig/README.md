@@ -50,7 +50,7 @@ curl -fsS "$NEXT_PUBLIC_DIRECTORY_URL/api/dacs/status"
 while npm run index; do sleep 300; done
 ```
 
-A fresh rig has no demo registrations. Submit existing listing pointers through `/register`. Each signed listing must bind the SDK record's `pinVersion` (`rig/<digest>`) at the top level or in `profile.pinVersion`. Any accompanying chain identity must agree. Include the pin **before signing**. A seller's wire enrollment alone does not add fields to the Listing. Existing SDK policies for seller endpoints and buyer Directory origins still apply. A loopback catalog smoke test does not establish an end-to-end purchase.
+A fresh rig has no demo registrations. Submit existing listing pointers through `/register`. An SDK seller Listing can inherit its pin and chain from the confirmed CREATE transaction's `metadata.networkBinding`. The index scans settled transactions and matches the seller, address, program name and signed envelope to the native read. An older rig index replays history once to collect these bindings. A standalone Listing still needs a signed `pinVersion` at the top level or inside `profile`. All declared pins and chain identities must agree. The seller endpoint must match a signed `sellerOrigins` entry exactly. A loopback catalog smoke test does not establish an end-to-end purchase.
 
 Pages and JSON envelopes show the label and digest. Signed Listing responses preserve their original body. Check `X-DACS-Label`, `X-DACS-Profile-Hash` and `X-DACS-Pin-Version` on those and on conditional responses. HTTP headers use the ASCII spelling `rig - not testnet`.
 

@@ -363,6 +363,8 @@ export interface ScanState {
   bundleBindingOverflow?: string[];
   /** listing anchor address → owner address */
   listings: Record<string, string>;
+  /** Settled rig Listing CREATE fingerprints by native locator. */
+  rigListingCreates?: Record<string, string>;
   /** buyer owner + jobId (discoveredDealKey) → discovered deal */
   deals: Record<string, RegisteredDeal>;
 }

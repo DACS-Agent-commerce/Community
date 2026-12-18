@@ -15,6 +15,7 @@ import {
   verifyListing,
   verifyListingResult,
   verifyStoredListing,
+  verifyAnchoredListingResult,
 } from "../src/catalog/listingVerification.js";
 import { sdkIdentityPresentationVerifier, sdkListingSignatureVerifier } from "../src/catalog/sdkReaderVerifiers.js";
 import { checkListingRevocation } from "../vendor/dacs-sdk/dist/agent/listingValidation.js";
@@ -135,6 +136,13 @@ test("verifyListing rejects suffix-shaped aliases even when their signatures are
   ]) {
     assert.equal(await verifyListing(signedCurrentListing({}, rejected)), null, rejected);
   }
+});
+
+test("the host3 seller Listing and its CREATE are refused without a rig selector", async () => {
+  const create = JSON.parse(readFileSync(new URL("./fixtures/host3-listing-create.json", import.meta.url), "utf8"));
+  assert.equal(await verifyListing(create.data), null);
+  assert.equal(await verifyStoredListing(create.data, create.storageAddress), null);
+  assert.equal((await verifyAnchoredListingResult(create, create.storageAddress)).ok, false);
 });
 
 test("default direct and stored readers refuse signed rig designations", async () => {
