@@ -24,7 +24,7 @@ import { identityBundleHash } from "../../vendor/dacs-sdk/dist/identity/bundle.j
 import { sameCanonicalClaimIdentity } from "../../vendor/dacs-sdk/dist/identity/claimReference.js";
 import { isHistoricalListing } from "./legacyListingShape.js";
 import { negotiationBandFloorError } from "./negotiationBandFloor.js";
-import { safePublicEndpoint } from "./publicEndpoint.js";
+import { isDirectoryListingShape, listingSellerEndpoint } from "./listingShape.js";
 import {
   canonicalSigningIdentity,
   resolvePrimaryClaimKey,
@@ -37,6 +37,8 @@ import {
 } from "./primaryClaimKey.js";
 import { canonicalSignatureBytes, importLegacySignatureValue, legacySignatureBytes, presentationSignatureBytes } from "./signatureValue.js";
 import type { RevocationBinding } from "./types.js";
+
+export { listingSellerEndpoint };
 
 const SEPARATOR = "dacs-listing:v1:";
 /** DACS-1 LR-2: the canonical form (signature omitted) of a listing is at most 16 KB. */
@@ -121,22 +123,6 @@ function negotiableFloorIsPositive(pricing: Record<string, unknown>): boolean {
   const centre = record(pricing.bandCenter);
   return typeof centre?.amount === "string" && typeof pricing.minPct === "number" &&
     negotiationBandFloorError({ amount: centre.amount }, pricing.minPct) === undefined;
-}
-
-export function listingSellerEndpoint(value: unknown): string | undefined {
-  const rig = listingNetworkPin();
-  if (!rig) return safePublicEndpoint(value);
-  return typeof value === "string" && rig.sellerOrigins.includes(value) ? value : undefined;
-}
-
-// The pinned reader only knows HTTPS. Check a rig origin separately and let
-// the reader validate the rest. Never change the bytes signed or published.
-export function isDirectoryListingShape(raw: Record<string, unknown>, validate: typeof isListing = isListing): boolean {
-  const seller = record(raw.seller);
-  if (!listingNetworkPin() || seller?.publicEndpoint === undefined) return validate(raw);
-  if (!listingSellerEndpoint(seller.publicEndpoint)) return false;
-  const { publicEndpoint, ...rest } = seller;
-  return validate({ ...raw, seller: rest });
 }
 
 function withinDirectoryProfile(listing: Record<string, unknown>): boolean {

@@ -48,7 +48,8 @@ import {
 } from "@/src/catalog/store";
 import { registrationMessage } from "@/src/catalog/registrationSig";
 import { negotiationBandFloorError } from "@/src/catalog/negotiationBandFloor";
-import { isDirectoryListingShape, listingSellerEndpoint, verifyStoredListing } from "@/src/catalog/listingVerification";
+import { isDirectoryListingShape, listingSellerEndpoint } from "@/src/catalog/listingShape";
+import { verifyStoredListing } from "@/src/catalog/listingVerification";
 import { importLegacySignatureValue } from "@/src/catalog/signatureValue";
 import { pinnedNodeDeployment } from "@/src/catalog/listingFinality";
 import { pinnedChainIdentity } from "@/src/catalog/nodeDeployment";
