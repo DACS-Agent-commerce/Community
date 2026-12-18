@@ -1,3 +1,4 @@
+import nextEnv from "@next/env";
 import { fileURLToPath } from "node:url";
 import { rigDirectoryOrigin, rigSdk } from "./src/catalog/rigSdk.mjs";
 import { BROWSER_BUFFER_PROVISION, BROWSER_SHIM_FILES } from "./src/shims/browser-shim-files.mjs";
@@ -72,4 +73,10 @@ function rigConfig(phase) {
   };
 }
 
-export default process.env.DACS_DIRECTORY_NETWORK === "rig" ? Object.assign(rigConfig, nextConfig) : nextConfig;
+// Next has already applied .env* by the time it imports this file. Its
+// initialEnv snapshot precedes that load. Restore the operator's choice for
+// server modules and build workers as well as for the distDir decision.
+const network = (nextEnv.initialEnv ?? process.env).DACS_DIRECTORY_NETWORK ?? "testnet";
+if (network !== "testnet" && network !== "rig") throw new Error("DACS_DIRECTORY_NETWORK must be testnet or rig");
+process.env.DACS_DIRECTORY_NETWORK = network;
+export default network === "rig" ? Object.assign(rigConfig, nextConfig) : nextConfig;
