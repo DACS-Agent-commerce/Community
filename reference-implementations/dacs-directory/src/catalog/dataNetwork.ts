@@ -24,8 +24,10 @@ export function ensureDataNetwork(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: DATA_DIR_MODE });
   const stamp = join(dir, ".dacs-directory-network");
   const check = () => matchingDataStamp(dir, expected);
-  if (check()) return;
-  if (rig && readdirSync(dir).length > 0) {
+  // Testnet has always owned unstamped state. Validate any existing stamp
+  // (including older explicit testnet stamps), but only a rig publishes one.
+  if (check() || !rig) return;
+  if (readdirSync(dir).length > 0) {
     if (check()) return;
     throw new Error("rig requires an empty or matching stamped data directory");
   }
