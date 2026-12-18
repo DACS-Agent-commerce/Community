@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,6 +17,12 @@ const { fakeNode } = installed
 
 const exec = promisify(execFile);
 const check = ["--import", "tsx", "scripts/check-rig-deployment.ts"];
+const buildConfig = ["-e", `
+  const loadConfig = require("next/dist/server/config").default;
+  loadConfig("phase-production-build", process.argv[1] ?? process.cwd(), { silent: true }).then(config => {
+    require("node:assert/strict").equal(config.env.DACS_BUILD_RIG_HASH, process.env.DACS_DIRECTORY_RIG_PROFILE_SHA256);
+  });
+`];
 const child = (env, args = check) => exec(process.execPath, args, { env, timeout: 30_000 });
 const refused = async (env, pattern, args) => {
   await assert.rejects(child(env, args), error => error.code === 1 && pattern.test(error.stderr));
@@ -41,6 +48,7 @@ test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const env = {
     ...process.env, DACS_DIRECTORY_NETWORK: "rig", DACS_DIRECTORY_RIG_PROFILE: options.out,
+    DACS_DIRECTORY_RIG_PROFILE_SHA256: hash,
     DACS_DIRECTORY_DATA: dir, DACS_DIRECTORY_HOST: "127.0.0.1",
     PORT: port, NEXT_PUBLIC_DIRECTORY_URL: origin,
     EXPECTED_HASH: hash, EXPECTED_RPC: options.rpc, NEXT_TELEMETRY_DISABLED: "1",
@@ -49,6 +57,26 @@ test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" 
     env.NODE_OPTIONS = [env.NODE_OPTIONS, "--import=" + new URL("./fixture-sdk.mjs", import.meta.url)].filter(Boolean).join(" ");
   }
   for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
+  // Both files are correctly signed. Only the operator's digest selects one.
+  const other = await fakeNode(t, { directoryOrigins: [origin] });
+  assert.notEqual(other.hash, hash);
+  const swapped = { ...env, DACS_DIRECTORY_RIG_PROFILE: other.options.out };
+  const repinned = { ...swapped, DACS_DIRECTORY_RIG_PROFILE_SHA256: other.hash };
+  await child(env, buildConfig);
+  await child(repinned, buildConfig);
+  const missing = { ...env };
+  delete missing.DACS_DIRECTORY_RIG_PROFILE_SHA256;
+  for (const args of [buildConfig, check]) {
+    await refused(missing, /requires DACS_DIRECTORY_RIG_PROFILE_SHA256/, args);
+    await refused({ ...missing, DACS_DIRECTORY_RIG_PROFILE_SHA256: "z".repeat(64) }, /64 lowercase hex/, args);
+    await refused(swapped, /differs from the operator pin/, args);
+  }
+  const project = await mkdtemp(join(tmpdir(), "directory-rig-env-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await symlink(resolve("next.config.mjs"), join(project, "next.config.mjs"));
+  await writeFile(join(project, ".env.local"), "DACS_DIRECTORY_RIG_PROFILE_SHA256=" + hash);
+  await refused(missing, /requires DACS_DIRECTORY_RIG_PROFILE_SHA256/, [...buildConfig, project]);
+  await refused({ ...repinned, DACS_BUILD_RIG_HASH: hash }, /differs from the built profile/);
   assert.ok((await child(env)).stderr.includes(hash));
   await child(env, ["--import", "tsx", "test/rig/catalog.ts"]);
   await child({ ...env, NEXT_PUBLIC_DIRECTORY_URL: origin + "/" });
@@ -102,13 +130,15 @@ test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" 
     }
     object[field] = saved;
   }
-  if (process.env.DACS_RIG_SMOKE_BUILD === "1") await checkWeb(env, second);
+  if (process.env.DACS_RIG_SMOKE_BUILD === "1") await checkWeb(env, second, swapped, repinned);
 });
 
-async function checkWeb(env, second) {
+async function checkWeb(env, second, swapped, repinned) {
   const base = env.NEXT_PUBLIC_DIRECTORY_URL;
   await exec(process.execPath, ["node_modules/next/dist/bin/next", "build"], { env, timeout: 300_000 });
   await child(env, [...check, "--built"]);
+  await refused(swapped, /differs from the operator pin/, [...check, "--built"]);
+  await refused(repinned, /rebuild with this rig profile/, [...check, "--built"]);
   const server = spawn(process.execPath, ["--import", "tsx", "scripts/serve-rig.ts"], { env, stdio: "inherit" });
   try {
     let home;

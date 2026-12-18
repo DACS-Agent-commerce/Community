@@ -20,9 +20,10 @@ const profile = {
   sellerOrigins, rpcOrigins: [rpc], directoryOrigins: ["http://127.0.0.1:8788"],
   deployment: { payload: { endpoint: rpc + "/" } },
 };
-const { rigDirectoryOrigin } = await import("../../src/catalog/rigSdk.mjs");
+process.env.DACS_DIRECTORY_RIG_PROFILE_SHA256 = pinVersion.slice(4);
+const { loadPinnedRigProfile, rigDirectoryOrigin } = await import("../../src/catalog/rigSdk.mjs");
 mock.module("../../src/catalog/rigSdk.mjs", {
-  namedExports: { rigDirectoryOrigin, rigSdk: () => ({ loadRigProfile: () => profile, privateRpcOrigin: () => true }) },
+  namedExports: { loadPinnedRigProfile, rigDirectoryOrigin, rigSdk: () => ({ loadRigProfile: () => profile, privateRpcOrigin: () => true }) },
 });
 mock.method(Date, "now", () => data.seller.identity.presentedAt + 60_000);
 process.env.DACS_SCAN_FINALITY_DEPTH = "0";

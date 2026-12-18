@@ -1,6 +1,6 @@
 import nextEnv from "@next/env";
 import { fileURLToPath } from "node:url";
-import { rigDirectoryOrigin, rigSdk } from "./src/catalog/rigSdk.mjs";
+import { loadPinnedRigProfile, rigDirectoryOrigin, rigSdk } from "./src/catalog/rigSdk.mjs";
 import { BROWSER_BUFFER_PROVISION, BROWSER_SHIM_FILES } from "./src/shims/browser-shim-files.mjs";
 
 /** @type {import('next').NextConfig} */
@@ -57,13 +57,13 @@ function rigConfig(phase) {
       (phase === "phase-production-server" && process.argv[1] !== fileURLToPath(new URL("./scripts/serve-rig.ts", import.meta.url)))) {
     throw new Error("rig requires npm run start:rig");
   }
-  const profile = rigSdk().loadRigProfile(process.env.DACS_DIRECTORY_RIG_PROFILE);
+  const profile = loadPinnedRigProfile(rigSdk(), operatorEnv.DACS_DIRECTORY_RIG_PROFILE_SHA256);
   const rpc = (process.env.DEMOS_RPC ?? profile.deployment.payload.endpoint).replace(/\/$/, "");
   return {
     ...nextConfig,
     distDir: ".next-rig",
     env: {
-      DACS_BUILD_RIG_HASH: profile.hash,
+      DACS_BUILD_RIG_HASH: operatorEnv.DACS_DIRECTORY_RIG_PROFILE_SHA256,
       DACS_BUILD_RIG_DIRECTORY: rigDirectoryOrigin(profile),
       DACS_BUILD_RIG_CHAIN: profile.record.chainIdentity,
       DACS_BUILD_RIG_PIN: profile.record.pinVersion,
@@ -76,7 +76,8 @@ function rigConfig(phase) {
 // Next has already applied .env* by the time it imports this file. Its
 // initialEnv snapshot precedes that load. Restore the operator's choice for
 // server modules and build workers as well as for the distDir decision.
-const network = (nextEnv.initialEnv ?? process.env).DACS_DIRECTORY_NETWORK ?? "testnet";
+const operatorEnv = nextEnv.initialEnv ?? process.env;
+const network = operatorEnv.DACS_DIRECTORY_NETWORK ?? "testnet";
 if (network !== "testnet" && network !== "rig") throw new Error("DACS_DIRECTORY_NETWORK must be testnet or rig");
 process.env.DACS_DIRECTORY_NETWORK = network;
 export default network === "rig" ? Object.assign(rigConfig, nextConfig) : nextConfig;

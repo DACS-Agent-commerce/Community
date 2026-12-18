@@ -1,4 +1,4 @@
-import { rigDirectoryOrigin, rigSdk } from "./rigSdk.mjs";
+import { loadPinnedRigProfile, rigDirectoryOrigin, rigSdk } from "./rigSdk.mjs";
 import { isIP } from "node:net";
 
 // The reviewed testnet SDK predates /rig. Resolve the optional Node-only
@@ -19,10 +19,8 @@ interface RigSdk {
 }
 
 function readRig() {
-  const file = process.env.DACS_DIRECTORY_RIG_PROFILE;
-  if (!file) throw new Error("rig requires DACS_DIRECTORY_RIG_PROFILE (absolute path)");
   const sdk: RigSdk = rigSdk();
-  const profile = sdk.loadRigProfile(file);
+  const profile = loadPinnedRigProfile(sdk, process.env.DACS_DIRECTORY_RIG_PROFILE_SHA256);
   const { chainIdentity, pinVersion } = profile.record;
   if (process.env.DACS_BUILD_RIG_HASH && profile.hash !== process.env.DACS_BUILD_RIG_HASH) {
     throw new Error("rig profile differs from the built profile");
