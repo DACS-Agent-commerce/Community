@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { kitListing, kitSeller } from "../fixtures/kit-listing.js";
+import { signedRailSnapshot } from "../signed-rail-snapshot.js";
+import { createBuildListingPost } from "../../src/catalog/buildListing.js";
 import { deriveStorageAddress } from "../../src/catalog/chain.js";
 import { listingCreateProof } from "../../src/catalog/rigListingCreate.js";
 import { verifyAnchoredListingResult, verifyListing, verifyStoredListing } from "../../src/catalog/listingVerification.js";
@@ -90,3 +93,52 @@ req.headers.set("if-none-match", raw.headers.get("etag")!);
 const cached = catalogJson(req, listing, { rawDocument: true });
 assert.equal(cached.status, 304);
 assert.equal(cached.headers.get("x-dacs-profile-hash"), stamp.hash);
+
+// Exercise all three wallet POSTs with a signed rail snapshot. Leave the
+// deployment preflight on the same loopback node as the startup checks.
+const build = createBuildListingPost(signedRailSnapshot);
+const post = (publicEndpoint: string, extra = {}) => build(new NextRequest(rig.origin + "/api/dacs/build-listing", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    claim: seller.claim, serviceId: "rig-preview", name: "Rig preview", description: "Test listing",
+    rails: ["ap2:stripe-paymentintents"], delivery: ["deliver-storage-program"],
+    pricing: { kind: "fixed", amount: "1", currency: "USD" }, publicEndpoint, ...extra,
+  }),
+}));
+const origin = "http://127.0.0.1:8787";
+const challenge = await post(origin);
+assert.equal(challenge.status, 200, await challenge.clone().text());
+const { identityMessage, identityPresentedAt, listingVersion } = await challenge.json();
+for (const other of [origin + "/", origin + "/path", " " + origin, "http://127.0.0.1:8788",
+  "http://user@127.0.0.1:8787", "https://seller.example.org"]) {
+  const response = await post(other);
+  assert.equal(response.status, 400, other);
+  assert.match((await response.json()).error, /sellerOrigins/);
+}
+const rpcFetch = globalThis.fetch;
+mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+  assert.equal(url, rig.rpc + "/");
+  const { message } = JSON.parse(String(init?.body)).params[0];
+  if (message === "searchStoragePrograms") return Response.json({ result: 200, response: [] });
+  if (message === "getAddressNonce") return Response.json({ result: 200, response: 0 });
+  return rpcFetch(url, init);
+});
+const authenticated = {
+  identityPresentedAt, listingVersion,
+  identitySignature: Buffer.from(seller.sign("", identityMessage), "base64url").toString("hex"),
+};
+const preview = await post(origin, authenticated);
+assert.equal(preview.status, 200, await preview.clone().text());
+const { listing: draft, message } = await preview.json();
+assert.equal(draft.seller.publicEndpoint, origin);
+assert.equal(draft.pinVersion, stamp.pinVersion);
+assert.equal(draft.chainIdentity, stamp.chainIdentity);
+const prepared = await post(origin, {
+  ...authenticated, listingSignature: Buffer.from(seller.sign("", message), "base64url").toString("hex"),
+});
+assert.equal(prepared.status, 200, await prepared.clone().text());
+const publication = await prepared.json();
+assert.ok(publication.tx);
+assert.equal(publication.listing.seller.publicEndpoint, origin);
+assert.ok(await verifyListing(publication.listing));

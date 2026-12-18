@@ -26,7 +26,7 @@ import {
 } from "./canonical.js";
 import { logicalToStorageProgramName } from "@kynesyslabs/dacs/canonical";
 import { ed25519Verify, publicKeyFromRaw } from "@kynesyslabs/dacs/crypto";
-import { isListing, type ListingDraft, type Listing } from "@kynesyslabs/dacs/artifacts";
+import type { ListingDraft, Listing } from "@kynesyslabs/dacs/artifacts";
 import {
   resolveListingPayloadVerificationCapability,
   resolveListingRails,
@@ -48,8 +48,7 @@ import {
 } from "@/src/catalog/store";
 import { registrationMessage } from "@/src/catalog/registrationSig";
 import { negotiationBandFloorError } from "@/src/catalog/negotiationBandFloor";
-import { safePublicEndpoint } from "@/src/catalog/publicEndpoint";
-import { verifyStoredListing } from "@/src/catalog/listingVerification";
+import { isDirectoryListingShape, listingSellerEndpoint, verifyStoredListing } from "@/src/catalog/listingVerification";
 import { importLegacySignatureValue } from "@/src/catalog/signatureValue";
 import { pinnedNodeDeployment } from "@/src/catalog/listingFinality";
 import { pinnedChainIdentity } from "@/src/catalog/nodeDeployment";
@@ -216,9 +215,15 @@ return async function POST(req: NextRequest) {
     return directoryJson({ error: "tags must contain at most 16 values of 32 characters" }, { status: 400 });
   }
   const tags = (body.tags ?? []).map((t) => t.trim()).filter(Boolean);
-  const publicEndpoint = body.publicEndpoint ? safePublicEndpoint(body.publicEndpoint.trim()) : undefined;
-  if (body.publicEndpoint && !publicEndpoint) {
-    return directoryJson({ error: "public endpoint must be a safe HTTPS URL of at most 2048 characters" }, { status: 400 });
+  const rig = directoryRig();
+  // Preserve the exact signed origin in rig mode, including the absence of a trailing slash.
+  const endpoint = rig ? body.publicEndpoint : (body.publicEndpoint || undefined)?.trim();
+  const publicEndpoint = listingSellerEndpoint(endpoint);
+  if (endpoint !== undefined && !publicEndpoint) {
+    const error = rig
+      ? "public endpoint must exactly match a signed sellerOrigins entry"
+      : "public endpoint must be a safe HTTPS URL of at most 2048 characters";
+    return directoryJson({ error }, { status: 400 });
   }
   const pricingKind = body.pricing?.kind ?? "fixed";
   if (!PUBLISHABLE_PRICING_KINDS.includes(pricingKind)) {
@@ -375,7 +380,6 @@ return async function POST(req: NextRequest) {
     payPhase,
     { kind: delivery[0] },
   ];
-  const rig = directoryRig();
   const listing = {
     dacsVersion: "1",
     ...(rig && { pinVersion: rig.stamp.pinVersion, chainIdentity: rig.stamp.chainIdentity }),
@@ -484,7 +488,7 @@ return async function POST(req: NextRequest) {
         value: listingSignatureValue,
       },
     };
-    if (!listingSignatureValid || !isListing(signedCandidate)) {
+    if (!listingSignatureValid || !isDirectoryListingShape(signedCandidate)) {
       return { refusal: directoryJson({ error: "the signed listing failed current SDK validation" }, { status: 400 }) };
     }
     return { signedCandidate };

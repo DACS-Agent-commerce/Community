@@ -129,6 +129,16 @@ export function listingSellerEndpoint(value: unknown): string | undefined {
   return typeof value === "string" && rig.sellerOrigins.includes(value) ? value : undefined;
 }
 
+// The pinned reader only knows HTTPS. Check a rig origin separately and let
+// the reader validate the rest. Never change the bytes signed or published.
+export function isDirectoryListingShape(raw: Record<string, unknown>, validate: typeof isListing = isListing): boolean {
+  const seller = record(raw.seller);
+  if (!listingNetworkPin() || seller?.publicEndpoint === undefined) return validate(raw);
+  if (!listingSellerEndpoint(seller.publicEndpoint)) return false;
+  const { publicEndpoint, ...rest } = seller;
+  return validate({ ...raw, seller: rest });
+}
+
 function withinDirectoryProfile(listing: Record<string, unknown>): boolean {
   const seller = record(listing.seller);
   const offering = record(listing.offering);
@@ -275,17 +285,7 @@ async function verifyListingArtifact(
   // Select the profile before validating it. A failed current artifact must
   // never acquire the looser legacy contract by adding draft SDK fields.
   if ("dacsVersion" in raw) {
-    // The pinned reader only knows HTTPS. For a signed rig origin, validate
-    // the optional endpoint here and the remaining shape with that reader.
-    // Size, signature, hashes and presentation always use the original scope.
-    let shape = raw;
-    const seller = record(raw.seller);
-    if (rig && seller?.publicEndpoint !== undefined) {
-      if (!listingSellerEndpoint(seller.publicEndpoint)) return invalid("NORMATIVE_LISTING_INVALID");
-      const { publicEndpoint, ...rest } = seller;
-      shape = { ...raw, seller: rest };
-    }
-    if (!validateListing(shape)) {
+    if (!isDirectoryListingShape(raw, validateListing)) {
       return invalid(verificationMethodFailure(raw)
         ? "VERIFICATION_METHOD_INVALID"
         : "NORMATIVE_LISTING_INVALID");
