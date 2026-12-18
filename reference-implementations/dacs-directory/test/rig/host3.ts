@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { mock } from "node:test";
 import { canonicalize, sha256Hex } from "@kynesyslabs/dacs/canonical";
 
@@ -64,6 +66,51 @@ assert.equal(summary.version, 1);
 assert.equal(summary.contentHash, metadata.contentHash);
 assert.equal(summary.publicEndpoint, sellerOrigins[0]);
 assert.equal(summary.status, "active");
+const { refreshReachabilityHints, probeReachabilitySurface } = await import("../../src/catalog/reachability.js");
+const targets: string[] = [];
+const candidates = [sellerOrigins[0], sellerOrigins[0] + "/", sellerOrigins[0] + "/other",
+  "http://127.0.0.1:8786", "https://127.0.0.1:8787", "http://user@127.0.0.1:8787", "https://example.com"];
+const listings = candidates.map(publicEndpoint => ({ ...summary, publicEndpoint }));
+await refreshReachabilityHints([{ ...result, listings }], [], {
+  probe: async surface => {
+    targets.push(surface);
+    return { status: "reachable", surface, checkedAt: Date.now() };
+  },
+});
+assert.deepEqual(targets, sellerOrigins);
+assert.equal(listings[0].reachabilityHint?.status, "reachable");
+assert.ok(listings.slice(1).every(l => l.reachabilityHint === undefined));
+
+// Give the fixture profile a fresh loopback port. A redirect proves the first
+// hop answered, but must never trigger a second request, even on the same host.
+const calls: string[] = [];
+const server = createServer((req, res) => {
+  calls.push(req.method + " " + req.url);
+  if (calls.length > 1) {
+    res.writeHead(200, { "x-oversized": "x".repeat(20_000) }).end();
+    return;
+  }
+  res.writeHead(302, { location: "/other" }).end();
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const local = server.address();
+assert.ok(local && typeof local !== "string");
+const origin = "http://127.0.0.1:" + local.port;
+sellerOrigins.push(origin);
+try {
+  const active = { ...summary, publicEndpoint: origin };
+  await refreshReachabilityHints([{ ...result, listings: [active, { ...active }] }], []);
+  assert.deepEqual(active.reachabilityHint, { status: "reachable", checkedAt: Date.now(), surface: origin });
+  assert.equal((await probeReachabilitySurface(origin + "/other")).status, "unknown");
+  assert.deepEqual(calls, ["HEAD /"]);
+  assert.equal((await probeReachabilitySurface(origin)).status, "unreachable");
+  assert.deepEqual(calls, ["HEAD /", "HEAD /"]);
+} finally {
+  sellerOrigins.pop();
+  server.close();
+}
+
 assert.deepEqual((await verifyIndexedListing(native, address))?.listing, data);
 assert.equal(await verifyListing(data), null);
 assert.equal(await verifyStoredListing(data, address), null);
