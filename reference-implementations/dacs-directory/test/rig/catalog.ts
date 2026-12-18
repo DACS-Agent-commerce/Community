@@ -7,6 +7,10 @@ import { bindingFor, dids, maps, registeredDeal, vector } from "../fixtures/curr
 import { fixtureCommitments } from "../fixtures/commitment-proof.js";
 import { indexRegistration } from "../../src/catalog/indexer.js";
 import { loadScanState } from "../../src/catalog/store.js";
+import { refsPassStrictPolicy } from "../../src/catalog/bundlePolicy.js";
+import { listingEvidence } from "../../src/catalog/indexedListing.js";
+import { legacyListingHash } from "../../src/catalog/legacyListingHash.js";
+import type { BundleVerification } from "@kynesyslabs/dacs";
 import { signedRailSnapshot } from "../signed-rail-snapshot.js";
 import { createBuildListingPost } from "../../src/catalog/buildListing.js";
 import { deriveStorageAddress } from "../../src/catalog/chain.js";
@@ -107,6 +111,33 @@ for (const admitted of [true, false]) {
   assert.equal(indexed.deals[0].refsVerified, admitted);
 }
 storage.mock.restore();
+
+// Exercise the separate strict policy layered on the legacy SDK's ref verdicts.
+const agreement = { jobId: "rig-legacy", buyer: dids[0], seller: dids[1], listingRef: locator };
+const agreementHash = legacyListingHash(agreement);
+const agreementRef = { kind: "dacs-3-agreement", id: "agreement", contentHash: agreementHash } as const;
+const legacy: BundleVerification = {
+  ok: true, fullyVerified: true, signatures: [],
+  bundle: {
+    bundleVersion: "1", jobId: agreement.jobId, outcome: "completed", anchoredByRole: "buyer",
+    listingRef: { listingId: "svc", version: 1, contentHash: metadata.contentHash }, agreementRef,
+    parties: [{ role: "buyer", primaryClaim: dids[0], bundleHash: "a".repeat(64) },
+      { role: "seller", primaryClaim: dids[1], bundleHash: "b".repeat(64) }],
+    phaseSummary: [], vetRecords: [], settlementEvidence: [], recipeRegistryVersion: 1, railRegistryVersion: 1, finalisedAt: 120,
+  },
+  refs: [{ kind: agreementRef.kind, id: agreementRef.id, verdict: "ok" },
+    { kind: "dacs-1-listing", id: "svc", verdict: "ok" }],
+};
+const signatures = [kitSeller(11), kitSeller(12)].map(party => ({
+  algorithm: "ed25519", party: party.claim, value: party.sign("dacs-agreement:v1:", agreementHash),
+}));
+const strict = (creates: Record<string, string>) => refsPassStrictPolicy(legacy, [
+  { kind: agreementRef.kind, raw: { ...agreement, signatures } },
+  { kind: "dacs-1-listing", ...listingEvidence({ ...write, owner }, locator, creates) },
+]);
+assert.equal(await strict({ [locator]: proof }), true);
+assert.equal(await strict({}), false);
+assert.equal(await strict({ [locator]: "0".repeat(64) + "." + "0".repeat(64) }), false);
 
 const req = new NextRequest("http://127.0.0.1/api/dacs/listings");
 const discovery = await manifest(req);
