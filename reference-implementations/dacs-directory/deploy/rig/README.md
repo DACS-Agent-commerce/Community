@@ -58,7 +58,9 @@ Stop the server before replacing the profile. For a changed digest, use a fresh 
 
 ## Loopback smoke test
 
-After rig setup, run the SDK fake node with temporary state. It creates a disposable signed profile and tests drift, bad settings, profile separation and labeled responses without a host3 connection. The optional second command also replaces the local **rig build** and starts an ephemeral test server on loopback port 35473 (or `PORT`). Run it in a scratch checkout with that port free. Rebuild with the real profile before starting the rig again.
+After normal setup, `test:rig` uses a local SDK fixture and loopback node with a disposable signed profile. CI runs the full build and server checks this way without operator files or a live chain. After rig setup, the same tests use the installed rig SDK and its fake node instead. The local fixture tests the Directory's handling of profile data. It does not validate the private SDK's profile format.
+
+The second command also replaces the local **rig build** and starts an ephemeral test server on loopback port 35473 (or `PORT`). Run it in a scratch checkout with that port free. Rebuild with the real profile before starting the rig again.
 
 ```bash
 npm run test:rig

@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { fakeNode } from "../../vendor/dacs-sdk-rig/test/rig/fake-node.mjs";
+
+// Keep exercising the installed SDK when present. A broken installation
+// must fail rather than silently switching to the local fixture.
+const installed = existsSync("vendor/dacs-sdk-rig");
+const { fakeNode } = installed
+  ? await import("../../vendor/dacs-sdk-rig/test/rig/fake-node.mjs")
+  : await import("./fixture-node.mjs");
 
 const exec = promisify(execFile);
 const check = ["--import", "tsx", "scripts/check-rig-deployment.ts"];
@@ -26,7 +33,7 @@ test("admit the exact host3 seller CREATE through scan and index", async t => {
   await child(env, ["--experimental-test-module-mocks", "--import", "tsx", "test/rig/host3.ts"]);
 });
 
-test("signed rig startup, catalog and drift refusals on the SDK loopback node", async t => {
+test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" : "fixture"} loopback node`, async t => {
   const port = process.env.PORT ?? "8788";
   const origin = "http://127.0.0.1:" + port;
   const { chain, info, second, options, hash } = await fakeNode(t, { directoryOrigins: [origin] });
@@ -38,6 +45,9 @@ test("signed rig startup, catalog and drift refusals on the SDK loopback node", 
     PORT: port, NEXT_PUBLIC_DIRECTORY_URL: origin,
     EXPECTED_HASH: hash, EXPECTED_RPC: options.rpc, NEXT_TELEMETRY_DISABLED: "1",
   };
+  if (!installed) {
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, "--import=" + new URL("./fixture-sdk.mjs", import.meta.url)].filter(Boolean).join(" ");
+  }
   for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
   assert.ok((await child(env)).stderr.includes(hash));
   await child(env, ["--import", "tsx", "test/rig/catalog.ts"]);
