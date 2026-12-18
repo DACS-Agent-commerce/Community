@@ -28,7 +28,7 @@ mock.module("../../src/catalog/rigSdk.mjs", {
 mock.method(Date, "now", () => data.seller.identity.presentedAt + 60_000);
 process.env.DACS_SCAN_FINALITY_DEPTH = "0";
 const { scanChain } = await import("../../src/catalog/scan.js");
-const { loadScanState, saveScanState } = await import("../../src/catalog/store.js");
+const { loadScanState, saveScanState, saveCatalog } = await import("../../src/catalog/store.js");
 const { indexRegistration } = await import("../../src/catalog/indexer.js");
 const { verifyIndexedListing, listingEvidence } = await import("../../src/catalog/indexedListing.js");
 const { buildCurrentEvidenceGraph } = await import("../../src/catalog/evidenceGraph.js");
@@ -114,6 +114,54 @@ for (const change of [
 ]) {
   assert.equal(await verifyIndexedListing({ ...native, ...change }, address), null);
 }
+// Exercise the real proxy contract, then use just the public browser build
+// pins for verification. A successful response is not a trusted verdict.
+const { NextRequest } = await import("next/server");
+const { GET } = await import("../../app/api/dacs/artifact/route.js");
+const { verifyDealEvidence } = await import("../../src/components/verify-deal-evidence.js");
+const { fetchDealListing } = await import("../../src/components/verify-deal-requests.js");
+saveCatalog({ catalogVersion: "1", generatedAt: Date.now(), sellers: [result] });
+const request = (params: string) => GET(new NextRequest(`http://127.0.0.1:8788/api/dacs/artifact?${params}`));
+const tuple = new URLSearchParams({ listing: "1", seller, listingId: summary.listingId,
+  version: String(summary.version), contentHash: summary.contentHash });
+const reply = await (await request(tuple.toString())).json();
+assert.equal(reply.rigAnchor.createProof, proof);
+assert.deepEqual(reply.value, data);
+assert.deepEqual(await (await request("listing=1&ref=" + address)).json(), reply);
+saveScanState({ ...loadScanState(), rigListingCreates: {} });
+assert.equal((await request(tuple.toString())).status, 502);
+saveScanState({ ...loadScanState(), rigListingCreates: scan.rigListingCreates });
+
+process.env.DACS_BUILD_RIG_PIN = pinVersion;
+process.env.DACS_BUILD_RIG_CHAIN = chainIdentity;
+process.env.DACS_BUILD_RIG_SELLERS = sellerOrigins.join(",");
+const nodeFetch = globalThis.fetch;
+let browserReply = reply;
+globalThis.fetch = async input => {
+  const query = new URL(String(input), "http://127.0.0.1:8788").searchParams;
+  if (query.get("ref") === bundleRef) return Response.json({ value: bundle });
+  if (query.get("ref") !== address) assert.equal(query.toString(), tuple.toString());
+  return Response.json(browserReply);
+};
+Object.defineProperty(globalThis, "window", { value: {}, configurable: true });
+try {
+  const browser = await verifyDealEvidence(bundleRef, dids[0]);
+  assert.ok(browser.verification.ok && browser.signaturesOk && browser.refsOk);
+  assert.ok(await checkReference((await fetchDealListing({ ref: address }))!));
+  for (const change of [
+    { rigAnchor: undefined }, { rigAnchor: { ...reply.rigAnchor, createProof: undefined } },
+    { rigAnchor: { ...reply.rigAnchor, programName: "other" } },
+    { value: { ...data, listingVersion: 2 } }, { ref: locator(124) },
+    { networkProfile: { ...reply.networkProfile, pinVersion: "rig/other" } },
+  ]) {
+    browserReply = { ...reply, ...change };
+    await assert.rejects(verifyDealEvidence(bundleRef, dids[0]), /listing reference failed/);
+  }
+} finally {
+  Reflect.deleteProperty(globalThis, "window");
+  globalThis.fetch = nodeFetch;
+}
+
 sellerOrigins[0] += "/other";
 assert.equal(await verifyIndexedListing(native, address), null);
 sellerOrigins[0] = data.seller.publicEndpoint;

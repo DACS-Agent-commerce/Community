@@ -575,6 +575,13 @@ async function verifyCurrentEvidenceGraph(
   const listed = await deps.resolveListing(listingRef);
   const verifiedListing = listed && await verifyReferencedListing(listed, resolveKey);
   if (!verifiedListing || !wireSha256Ok(listingRef.contentHash) || verifiedListing.contentHash !== listingRef.contentHash || !exactListingTuple(listingRef, listed.raw)) return { ...fail("listing reference failed"), signaturesVerified };
+  // The indexer resolves within one seller's catalog. Check that association
+  // independently when the browser receives a native record from the proxy.
+  const seller = parties.find(p => p.role === "seller")?.primaryClaim;
+  if (listed.rigAnchor && (typeof seller !== "string" ||
+      canonicalSigningIdentity(verifiedListing.sellerClaim) !== canonicalSigningIdentity(seller))) {
+    return { ...fail("listing seller binding failed"), signaturesVerified };
+  }
   if (agreement && JSON.stringify(agreement.listingRef) !== JSON.stringify(raw.listingRef)) return { ...fail("agreement listing binding failed"), signaturesVerified };
   if (agreement) {
     const agreementParties = arr(agreement.parties);

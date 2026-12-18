@@ -3,6 +3,10 @@ import { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { kitListing, kitSeller } from "../fixtures/kit-listing.js";
+import { bindingFor, dids, maps, registeredDeal, vector } from "../fixtures/current-evidence.js";
+import { fixtureCommitments } from "../fixtures/commitment-proof.js";
+import { indexRegistration } from "../../src/catalog/indexer.js";
+import { loadScanState } from "../../src/catalog/store.js";
 import { signedRailSnapshot } from "../signed-rail-snapshot.js";
 import { createBuildListingPost } from "../../src/catalog/buildListing.js";
 import { deriveStorageAddress } from "../../src/catalog/chain.js";
@@ -72,6 +76,37 @@ for (const fields of [
   ...["http://127.0.0.1:8788", "http://127.0.0.1:8787/path", "http://user@127.0.0.1:8787"]
     .map(publicEndpoint => ({ seller: { ...scope.seller as object, publicEndpoint } })),
 ]) assert.equal((await admit(fields)).ok, false);
+
+// Both signed copies of a completed deal must resolve the same admitted Listing.
+// The proof is in the indexer's in-flight scan, not yet in the published store.
+const deal = await vector("rig-completed");
+const owner = "0x" + dids[1].slice(-64);
+const locator = deriveStorageAddress(owner, programName, 1, "");
+const metadata = { artifactKind: "Listing", networkBinding, contentHash: contentHash(deal.listing),
+  envelopeHash: sha256Hex(canonicalize(deal.listing)) };
+const write = { operation: "CREATE_STORAGE_PROGRAM", storageAddress: locator, programName, salt: "", metadata, data: deal.listing };
+const proof = listingCreateProof(rig, locator, { from: owner, nonce: 1, data: ["storageProgram", write] });
+assert.ok(proof);
+const storage = mock.method(globalThis, "fetch", async (input: string) => {
+  const at = input.split("/").pop()!;
+  if (at === locator) return Response.json({ success: true, owner, ...write });
+  return Response.json({ success: true, owner, data: maps.get(at) });
+});
+const registration = {
+  primaryClaim: dids[1], displayName: "seller", listingAnchors: [locator],
+  deals: [registeredDeal("rig-completed", deal.locators.buyer, deal.locators.seller)],
+  bundleBindings: [
+    await bindingFor("rig-completed", "buyer", deal.locators.buyer, deal.buyerBundle, 0),
+    await bindingFor("rig-completed", "seller", deal.locators.seller, deal.sellerBundle, 1),
+  ],
+};
+for (const admitted of [true, false]) {
+  const indexed = await indexRegistration(registration, undefined, async () => ({}), undefined, undefined, undefined,
+    fixtureCommitments, { ...loadScanState(), rigListingCreates: admitted ? { [locator]: proof } : {} });
+  assert.equal(indexed.listings.length, Number(admitted));
+  assert.equal(indexed.deals[0].refsVerified, admitted);
+}
+storage.mock.restore();
 
 const req = new NextRequest("http://127.0.0.1/api/dacs/listings");
 const discovery = await manifest(req);

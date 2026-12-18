@@ -6,6 +6,7 @@ import {
 import type { BundleVerification } from "@kynesyslabs/dacs";
 
 import { bundleSignerPolicy, demosSigningIdentity } from "./bundleSignerPolicy.js";
+import { exactListingTuple } from "./commitmentContext.js";
 import { storedListingHash, verifyReferencedListing, type ListingReference } from "./listingVerification.js";
 import {
   resolvePrimaryClaimKey,
@@ -262,6 +263,8 @@ export async function refsPassStrictPolicy(
       if (artifact.kind === "dacs-1-listing") {
         const listing = await verifyReferencedListing(artifact, resolveKey);
         if (listing?.contentHash !== want.contentHash) return false;
+        if (artifact.rigAnchor && (demosSigningIdentity(listing.sellerClaim) !== demosSigningIdentity(bundleSellers[0].primaryClaim) ||
+            !exactListingTuple({ ...verification.bundle?.listingRef }, artifact.raw))) return false;
       }
     } catch {
       return false;

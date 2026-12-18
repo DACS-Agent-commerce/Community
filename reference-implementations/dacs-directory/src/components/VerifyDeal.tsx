@@ -11,31 +11,9 @@ import { useState } from "react";
 // Side-effect: patches the browser Buffer polyfill with base64url support
 // (the SDK decodes signature bytes with Buffer.from(x, "base64url")).
 import "@/src/shims/buffer";
-import { ed25519Verify, publicKeyFromRaw } from "@kynesyslabs/dacs/crypto";
-import {
-  verifyBundleCore,
-  type BundleVerification,
-} from "@kynesyslabs/dacs";
-import {
-  bundleMatchesRegisteredAnchor,
-  hasRequiredBundleSignatures,
-  registeredAnchorRole,
-  refsPassStrictPolicy,
-  type ResolvedArtifact,
-} from "@/src/catalog/bundlePolicy";
-import { legacySessionAnchorName } from "@/src/catalog/legacySessionAnchorName";
-import { fetchArtifact, registeredBundleRefs } from "@/src/components/verify-deal-requests";
-
-const keyFromDid = (did: string): Uint8Array | null => {
-  const hex = did.match(/(?:^|:)(?:0x)?([0-9a-fA-F]{64})$/)?.[1];
-  return hex ? Uint8Array.from(Buffer.from(hex, "hex")) : null;
-};
-
-const anchorName: Record<string, (jobId: string) => string> = {
-  "dacs-3-agreement": legacySessionAnchorName.agreement,
-  "dacs-4-evidence": legacySessionAnchorName.evidence,
-  "dacs-2-verifyresult": legacySessionAnchorName.vet,
-};
+import { bundleMatchesRegisteredAnchor, registeredAnchorRole } from "@/src/catalog/bundlePolicy";
+import { registeredBundleRefs } from "@/src/components/verify-deal-requests";
+import { verifyDealEvidence, type BrowserVerification } from "@/src/components/verify-deal-evidence";
 
 // Plain-language translations of the protocol's check names.
 const REF_LABELS: Record<string, { what: string; means: string }> = {
@@ -73,36 +51,14 @@ export default function VerifyDeal({
   expectedSeller?: string;
 }) {
   const [state, setState] = useState<"idle" | "running" | "done" | "error">("idle");
-  const [result, setResult] = useState<BundleVerification | null>(null);
+  const [result, setResult] = useState<BrowserVerification | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<"strict-pass" | "limited" | "fail" | null>(null);
 
   const run = async () => {
     setState("running"); setError(null); setResult(null); setVerdict(null);
     try {
-      const resolvedArtifacts: ResolvedArtifact[] = [];
-      let rawBundle: Record<string, unknown> | null = null;
-      const verification = await verifyBundleCore(bundleRef, {
-      readArtifact: async (r) => {
-        const raw = await fetchArtifact(`ref=${encodeURIComponent(r)}`);
-        if (r === bundleRef) rawBundle = raw;
-        // The pinned SDK uses readArtifact only for the root and final listing;
-        // agreement/evidence/vet artifacts enter through resolveRef below.
-        if (raw && r !== bundleRef) resolvedArtifacts.push({ kind: "dacs-1-listing", raw, locator: r });
-        return raw;
-      },
-      resolveRef: async (kind, jobId) => {
-        const name = anchorName[kind]?.(jobId);
-        if (!name) return null;
-        const raw = await fetchArtifact(
-          `owner=${encodeURIComponent(buyerOwner)}&name=${encodeURIComponent(name)}`,
-        );
-        if (raw) resolvedArtifacts.push({ kind, raw });
-        return raw;
-      },
-      resolvePublicKey: async (did) => keyFromDid(did),
-      verify: async (b, s, p) => ed25519Verify(b, s, publicKeyFromRaw(p)),
-      });
+      const { verification, signaturesOk, refsOk } = await verifyDealEvidence(bundleRef, buyerOwner);
       const buyer = verification.bundle?.parties.find((p) => p.role === "buyer")?.primaryClaim;
       const seller = verification.bundle?.parties.find((p) => p.role === "seller")?.primaryClaim;
       const registered = verification.bundle?.jobId
@@ -124,13 +80,8 @@ export default function VerifyDeal({
         registered?.buyerBundleRef,
         registered?.sellerBundleRef,
       );
-      const signaturesOk = hasRequiredBundleSignatures(
-        verification,
-        rawBundle,
-      );
-      const refsOk = signaturesOk ? await refsPassStrictPolicy(verification, resolvedArtifacts) : false;
       const internallyConsistent = verification.ok && expectedPartiesMatch && signaturesOk && refsOk;
-      const strict: BundleVerification = {
+      const strict: BrowserVerification = {
         ...verification,
         ok: internallyConsistent && anchorRoleMatches,
         reason: !expectedPartiesMatch
