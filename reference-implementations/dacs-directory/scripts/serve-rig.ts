@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import next from "next";
 import { checkRigNode, checkRigStartup } from "./rig-startup.js";
 
@@ -12,15 +12,17 @@ await app.prepare();
 const { networkHeaders } = await import("../src/catalog/networkResponse.js");
 const handle = app.getRequestHandler();
 
-createServer(async (req, res) => {
+async function serve(req: IncomingMessage, res: ServerResponse) {
   for (const [name, value] of Object.entries(networkHeaders())) res.setHeader(name, value);
-  try {
-    // Refuse to serve even a cached page or an unindexed artifact after drift.
-    if (!req.url?.startsWith("/_next/static/")) await checkRigNode();
-    await handle(req, res);
-  } catch {
+  // Refuse to serve even a cached page or an unindexed artifact after drift.
+  if (!req.url?.startsWith("/_next/static/")) await checkRigNode();
+  await handle(req, res);
+}
+
+createServer((req, res) => {
+  serve(req, res).catch(() => {
     if (res.headersSent) return res.destroy();
     res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify({ error: "rig unavailable", networkProfile: rig.stamp }));
-  }
+  });
 }).listen(port, rig.host, () => console.log(`Listening on ${rig.host} port ${port}`));
