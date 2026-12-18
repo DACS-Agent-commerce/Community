@@ -14,6 +14,7 @@ import {
   revocationLogicalAddress,
   verifyListing,
   verifyListingResult,
+  verifyStoredListing,
 } from "../src/catalog/listingVerification.js";
 import { sdkIdentityPresentationVerifier, sdkListingSignatureVerifier } from "../src/catalog/sdkReaderVerifiers.js";
 import { checkListingRevocation } from "../vendor/dacs-sdk/dist/agent/listingValidation.js";
@@ -133,6 +134,23 @@ test("verifyListing rejects suffix-shaped aliases even when their signatures are
     `did:demos:agent:${publicKeyHex.toUpperCase()}`,
   ]) {
     assert.equal(await verifyListing(signedCurrentListing({}, rejected)), null, rejected);
+  }
+});
+
+test("default direct and stored readers refuse signed rig designations", async () => {
+  const pinVersion = "rig/" + "a".repeat(64);
+  const chainIdentity = "b".repeat(64);
+  const seller = { ...signedCurrentListing().seller as object, publicEndpoint: "https://seller.example.com" };
+  const locator = "stor-" + "0".repeat(40);
+  assert.ok(await verifyStoredListing(signedCurrentListing({ seller }), locator));
+  for (const fields of [
+    { pinVersion }, { profile: { pinVersion, chainIdentity } }, { pinVersion, chainIdentity },
+    { networkBinding: { pinVersion } }, { network: "rig" }, { profile: { kind: "rig" } },
+  ]) {
+    const listing = signedCurrentListing({ seller, ...fields });
+    assert.ok(isListing(listing));
+    assert.equal(await verifyListing(listing), null);
+    assert.equal(await verifyStoredListing(listing, locator), null);
   }
 });
 

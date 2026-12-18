@@ -244,8 +244,13 @@ async function verifyListingArtifact(
 ): Promise<ListingVerificationResult> {
   // Check before either serializer or legacy verification can admit a listing.
   const rig = listingNetworkPin();
+  const profile = record(raw.profile);
+  const designations = [raw, profile, record(raw.networkBinding)];
+  if (!rig && designations.some(fields => fields?.kind === "rig" || fields?.network === "rig" ||
+      (typeof fields?.pinVersion === "string" && fields.pinVersion.startsWith("rig/")))) {
+    return invalid("NORMATIVE_LISTING_INVALID");
+  }
   if (rig) {
-    const profile = record(raw.profile);
     const pins = [raw.pinVersion, profile?.pinVersion].filter(value => value !== undefined);
     const chains = [raw.chainIdentity, profile?.chainIdentity];
     if (!pins.length || pins.some(pin => pin !== rig.pinVersion) ||
