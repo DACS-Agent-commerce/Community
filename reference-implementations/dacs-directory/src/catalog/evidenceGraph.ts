@@ -3,7 +3,7 @@ import { verifyListingCommitment, type CommitmentVerifier, type ListingEvidence 
 import { contentHash } from "@kynesyslabs/dacs/canonical";
 import { canonicalize, sha256Hex } from "./canonical.js";
 import { bundleSignerPolicy } from "./bundleSignerPolicy.js";
-import { verifyStoredListing } from "./listingVerification.js";
+import { verifyReferencedListing } from "./listingVerification.js";
 import {
   canonicalSigningIdentity,
   resolveDemosPrimaryClaimKey,
@@ -573,7 +573,7 @@ async function verifyCurrentEvidenceGraph(
   if (artifacts.length >= MAX_GRAPH_ARTIFACTS) return { ...fail("evidence graph exceeds size limit"), signaturesVerified };
   const listingRef = rec(raw.listingRef)!;
   const listed = await deps.resolveListing(listingRef);
-  const verifiedListing = listed && await verifyStoredListing(listed.raw, listed.locator, resolveKey);
+  const verifiedListing = listed && await verifyReferencedListing(listed, resolveKey);
   if (!verifiedListing || !wireSha256Ok(listingRef.contentHash) || verifiedListing.contentHash !== listingRef.contentHash || !exactListingTuple(listingRef, listed.raw)) return { ...fail("listing reference failed"), signaturesVerified };
   if (agreement && JSON.stringify(agreement.listingRef) !== JSON.stringify(raw.listingRef)) return { ...fail("agreement listing binding failed"), signaturesVerified };
   if (agreement) {

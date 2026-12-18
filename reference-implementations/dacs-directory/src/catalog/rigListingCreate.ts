@@ -3,18 +3,19 @@ import { deriveStorageAddress, type AnchorRecord } from "./chain.js";
 import type { directoryRig } from "./rig.js";
 
 type Rig = NonNullable<ReturnType<typeof directoryRig>>;
+type Pin = Pick<Rig["stamp"], "pinVersion" | "chainIdentity">;
 const object = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
 
 // Bind the exact signed envelope, its native coordinates and the selected
 // profile. A later WRITE, a copy at another locator or a changed owner cannot
 // inherit the CREATE. Never take the network binding from the Listing itself.
-function fingerprint(rig: Rig, address: string, record: AnchorRecord): string | null {
+function fingerprint(pin: Pin, address: string, record: AnchorRecord): string | null {
   const { owner, programName, data } = record;
   if (record.storageAddress !== undefined && record.storageAddress !== address) return null;
   if (typeof owner !== "string" || !/^(0x)?[0-9a-f]{64}$/i.test(owner) || typeof programName !== "string") return null;
   const claim = "did:demos:agent:" + owner.toLowerCase().replace(/^0x/, "");
   if (object(data.signature)?.signer !== claim || object(object(data.seller)?.identity)?.presentedBy !== claim) return null;
-  return sha256Hex(canonicalize([rig.stamp.pinVersion, rig.stamp.chainIdentity, address, programName, claim, data]));
+  return sha256Hex(canonicalize([pin.pinVersion, pin.chainIdentity, address, programName, claim, data]));
 }
 
 /** Only called for a confirmed, settled, whole-value storage transaction from the scan. */
@@ -37,17 +38,18 @@ export function listingCreateProof(rig: Rig, address: string, envelope: Record<s
   try {
     if (deriveStorageAddress(envelope.from, write.programName, Number(nonce), write.salt) !== address) return null;
     if (metadata.contentHash !== contentHash(data) || metadata.envelopeHash !== sha256Hex(canonicalize(data))) return null;
-    const digest = fingerprint(rig, address, { owner: envelope.from, programName: write.programName, data });
+    const digest = fingerprint(rig.stamp, address, { owner: envelope.from, programName: write.programName, data });
     return digest && digest + "." + sha256Hex(canonicalize(metadata));
   } catch { return null; }
 }
 
-export function matchesListingCreate(rig: Rig, address: string, record: AnchorRecord, proof: string): boolean {
+export function matchesListingCreate(pin: Pin, address: string, record: AnchorRecord, proof: string): boolean {
   try {
+    if (typeof proof !== "string" || !/^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(proof)) return false;
     const [digest, metadataHash] = proof.split(".");
     // Some native reads omit metadata. Authority always comes from the
     // transaction, and any metadata returned by the node must match it.
-    return fingerprint(rig, address, record) === digest &&
+    return fingerprint(pin, address, record) === digest &&
       (record.metadata === undefined || sha256Hex(canonicalize(record.metadata)) === metadataHash);
   } catch { return false; }
 }

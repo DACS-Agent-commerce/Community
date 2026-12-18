@@ -20,6 +20,7 @@ import {
 import { sdkIdentityPresentationVerifier, sdkListingSignatureVerifier } from "../src/catalog/sdkReaderVerifiers.js";
 import { checkListingRevocation } from "../vendor/dacs-sdk/dist/agent/listingValidation.js";
 import { LISTING_REJECTION_MESSAGES } from "../src/catalog/listingAdmission.js";
+import { verifyReferencedArtifactSignature } from "../src/catalog/bundlePolicy.js";
 
 const seed = Uint8Array.from(Buffer.from("11".repeat(32), "hex"));
 const privateKey = privateKeyFromSeed(seed);
@@ -136,6 +137,16 @@ test("verifyListing rejects suffix-shaped aliases even when their signatures are
   ]) {
     assert.equal(await verifyListing(signedCurrentListing({}, rejected)), null, rejected);
   }
+});
+
+test("testnet deal references use stored Listing verification and cannot opt into rig provenance", async () => {
+  const raw = signedCurrentListing();
+  const artifact = { kind: "dacs-1-listing", locator: "stor-" + "0".repeat(40), raw };
+  assert.ok(await verifyReferencedArtifactSignature(artifact));
+  assert.equal(await verifyReferencedArtifactSignature({ ...artifact, raw: { ...raw, listingVersion: 99 } }), false);
+  assert.equal(await verifyReferencedArtifactSignature({
+    ...artifact, rigAnchor: { createProof: "a".repeat(64) + "." + "b".repeat(64) },
+  }), false);
 });
 
 test("the host3 seller Listing and its CREATE are refused without a rig selector", async () => {

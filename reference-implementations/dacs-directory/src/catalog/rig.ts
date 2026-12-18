@@ -61,6 +61,8 @@ export function listingNetworkPin() {
     return rig && { ...rig.stamp, sellerOrigins: rig.profile.sellerOrigins };
   }
   const pinVersion = process.env.DACS_BUILD_RIG_PIN;
-  return pinVersion ? { pinVersion, chainIdentity: process.env.DACS_BUILD_RIG_CHAIN,
+  const chainIdentity = process.env.DACS_BUILD_RIG_CHAIN;
+  if (pinVersion && !chainIdentity) throw new Error("rig build is missing the chain identity");
+  return pinVersion && chainIdentity ? { pinVersion, chainIdentity,
     sellerOrigins: (process.env.DACS_BUILD_RIG_SELLERS ?? "").split(",").filter(Boolean) } : undefined;
 }

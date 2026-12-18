@@ -28,14 +28,15 @@ import { isLegacyMvpAttestationBundle } from "@kynesyslabs/dacs/artifacts";
 // import) and breaks the production webpack build. Reach into the leaf
 // module directly to keep this file free of the substrate client.
 import { verifyBundleCore } from "../../vendor/dacs-sdk/dist/agent/verifyBundleCore.js";
-import { readAnchor, readAnchorResult } from "./chain.js";
+import { readAnchor, readAnchorRecord, readAnchorResult } from "./chain.js";
+import { listingEvidence } from "./indexedListing.js";
 import { gcrGetIdentities } from "./gcr.js";
 import {
   findValidListingRevocation,
   revocationSellerClaim,
   ownerClaim,
   REVOCATION_VERIFICATIONS_PER_PASS,
-  verifyStoredListingResult,
+  verifyReferencedListing,
   verifyAnchoredListingResult,
   listingSellerEndpoint,
   type RevocationCandidateProgress,
@@ -352,7 +353,7 @@ export async function indexRegistration(
     // The same signed bytes stored under a second anchor are one Listing: keep the first anchor's summary.
     const listingKey = artifactKey(listingId, version, verified.contentHash);
     if (listingArtifacts.has(listingKey)) continue;
-    listingArtifacts.set(listingKey, { locator: anchor, raw: anchored.data });
+    listingArtifacts.set(listingKey, listingEvidence(anchored, anchor, scanState.rigListingCreates));
     const validity = scope.validity as { notBefore?: unknown; notAfter?: unknown } | undefined;
     if (typeof validity?.notBefore === "number" && validity.notBefore > now) continue;
     noteVersion(listingId, version, verified.contentHash);
@@ -662,10 +663,14 @@ export async function indexRegistration(
       let rawBundle: Record<string, unknown> | null = null;
       const verification = await verifyLegacyBundle(ref, {
         readArtifact: async (r) => {
-          const raw = await readAnchor(r);
-          if (r === ref) rawBundle = raw;
-          if (raw && r !== ref) resolvedArtifacts.push({ kind: "dacs-1-listing", raw, locator: r });
-          return raw;
+          if (r === ref) {
+            rawBundle = await readAnchor(r);
+            return rawBundle;
+          }
+          const anchor = await readAnchorRecord(r);
+          if (!anchor) return null;
+          resolvedArtifacts.push({ kind: "dacs-1-listing", ...listingEvidence(anchor, r, scanState.rigListingCreates) });
+          return anchor.data;
         },
         resolveRef: async (kind, jobId) => {
           const name = kind === "dacs-3-agreement" ? legacySessionAnchorName.agreement(jobId)
@@ -698,11 +703,11 @@ export async function indexRegistration(
       let listed: ListingEvidence | null = null;
       if (refsOk && bundle) {
         const artifact = resolvedArtifacts.find(a => a.kind === "dacs-1-listing");
-        const verified = artifact?.locator ? await verifyStoredListingResult(artifact.raw, artifact.locator) : null;
-        const seller = verified?.ok ? canonicalSigningIdentity(verified.value.sellerClaim) : null;
-        if (artifact?.locator && verified?.ok && verified.value.contentHash === bundle.listingRef.contentHash &&
+        const verified = artifact?.locator ? await verifyReferencedListing(artifact) : null;
+        const seller = verified && canonicalSigningIdentity(verified.sellerClaim);
+        if (artifact?.locator && verified?.contentHash === bundle.listingRef.contentHash &&
             seller && seller === canonicalSigningIdentity(deal.owners.seller)) {
-          listed = { raw: artifact.raw, locator: artifact.locator };
+          listed = { ...artifact, locator: artifact.locator };
         } else if (!artifact) listed = await resolveListing({ ...bundle.listingRef });
       }
       const agreement = resolvedArtifacts.find((artifact) => artifact.kind === "dacs-3-agreement")?.raw;

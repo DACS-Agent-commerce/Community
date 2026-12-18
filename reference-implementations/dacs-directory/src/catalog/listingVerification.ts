@@ -1,6 +1,6 @@
 import type { AnchorRecord } from "./chain.js";
 import { matchesListingCreate } from "./rigListingCreate.js";
-import { directoryRig, listingNetworkPin } from "./rig.js";
+import { listingNetworkPin } from "./rig.js";
 import { canonicalize, contentHash, stripSignature } from "./canonical.js";
 import { legacyCanonicalize, legacyListingHash } from "./legacyListingHash.js";
 import {
@@ -398,21 +398,42 @@ export async function verifyListing(
  * A loose document or user-provided locator alone never grants that authority. */
 export async function verifyAnchoredListingResult(
   anchor: AnchorRecord, address: string, createProof?: string,
+  resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
 ): Promise<ListingVerificationResult> {
-  const rig = directoryRig();
+  const rig = listingNetworkPin();
   const binding = record(anchor.metadata?.networkBinding);
   if (!rig && typeof binding?.pinVersion === "string" && binding.pinVersion.startsWith("rig/")) {
     return invalid("NORMATIVE_LISTING_INVALID");
   }
-  if (rig && (createProof || anchor.metadata?.networkBinding !== undefined)) {
+  if (rig && (createProof !== undefined || anchor.metadata?.networkBinding !== undefined)) {
     try {
       if (createProof && matchesListingCreate(rig, address, anchor, createProof)) {
-        return await verifyListingArtifact(structuredClone(anchor.data), resolveDemosPrimaryClaimKey, CURRENT_PROFILE, true);
+        return await verifyListingArtifact(structuredClone(anchor.data), resolveKey, CURRENT_PROFILE, true);
       }
     } catch { /* malformed anchor */ }
     return invalid("NORMATIVE_LISTING_INVALID");
   }
-  return verifyStoredListingResult(anchor.data, address);
+  return verifyStoredListingResult(anchor.data, address, resolveKey);
+}
+
+/** Separate from signed bytes. Only the native read and settled scan supply these fields. */
+export interface ListingReference {
+  raw: Record<string, unknown>;
+  locator?: string;
+  rigAnchor?: Omit<AnchorRecord, "data" | "acl"> & { createProof?: string };
+}
+
+export async function verifyReferencedListing(
+  { raw, locator, rigAnchor }: ListingReference,
+  resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
+): Promise<VerifiedListing | null> {
+  if (rigAnchor !== undefined) {
+    if (!locator || !listingNetworkPin() || !rigAnchor) return null;
+    // Bind the proof to the very bytes checked against the deal's content hash.
+    const result = await verifyAnchoredListingResult({ ...rigAnchor, data: raw }, locator, rigAnchor.createProof, resolveKey);
+    return result.ok ? result.value : null;
+  }
+  return locator ? verifyStoredListing(raw, locator, resolveKey) : verifyListing(raw, resolveKey);
 }
 
 /**

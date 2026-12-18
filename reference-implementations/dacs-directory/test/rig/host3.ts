@@ -30,7 +30,10 @@ process.env.DACS_SCAN_FINALITY_DEPTH = "0";
 const { scanChain } = await import("../../src/catalog/scan.js");
 const { loadScanState, saveScanState } = await import("../../src/catalog/store.js");
 const { indexRegistration } = await import("../../src/catalog/indexer.js");
-const { verifyIndexedListing } = await import("../../src/catalog/indexedListing.js");
+const { verifyIndexedListing, listingEvidence } = await import("../../src/catalog/indexedListing.js");
+const { buildCurrentEvidenceGraph } = await import("../../src/catalog/evidenceGraph.js");
+const { verifyReferencedArtifactSignature } = await import("../../src/catalog/bundlePolicy.js");
+const { dids, locator, sign } = await import("../fixtures/current-evidence.js");
 const { verifyListing, verifyStoredListing, verifyAnchoredListingResult } = await import("../../src/catalog/listingVerification.js");
 
 assert.equal(canonicalize(create), bytes);
@@ -65,6 +68,46 @@ assert.deepEqual((await verifyIndexedListing(native, address))?.listing, data);
 assert.equal(await verifyListing(data), null);
 assert.equal(await verifyStoredListing(data, address), null);
 assert.equal((await verifyAnchoredListingResult(native, address)).ok, false);
+
+// A buyer can sign a pre-commit abort without the host3 seller's private key.
+// Exercise the real signed graph, including its exact Listing tuple and validity.
+const bundleRef = locator(123);
+const scope = {
+  bundleVersion: "1", jobId: "host3-abort", outcome: "aborted-by-self",
+  listingRef: { listingId: summary.listingId, version: summary.version, contentHash: summary.contentHash },
+  parties: [
+    { role: "buyer", primaryClaim: dids[0], bundleHash: "a".repeat(64) },
+    { role: "seller", primaryClaim: seller, bundleHash: "b".repeat(64) },
+  ],
+  phaseSummary: [], vetRecords: [], settlementEvidence: [],
+  recipeRegistryVersion: 1, railRegistryVersion: 1, finalisedAt: Date.now(),
+};
+const bundle = { ...scope, signatures: [await sign(scope, "bundle", 0, true)], anchoredByRole: "buyer" };
+const admitted = listingEvidence(native, address, scan.rigListingCreates);
+const graphFor = (listing: typeof admitted) => buildCurrentEvidenceGraph(bundleRef, {
+  read: async at => at === bundleRef ? bundle : null,
+  resolveListing: async () => listing,
+});
+const graph = await graphFor(admitted);
+assert.equal(graph.signaturesVerified, true, graph.reason);
+assert.equal(graph.refsVerified, true, graph.reason);
+assert.deepEqual(graph.listing, data);
+const checkReference = (listing: typeof admitted) =>
+  verifyReferencedArtifactSignature({ kind: "dacs-1-listing", ...listing });
+assert.ok(await checkReference(admitted));
+for (const refused of [
+  { raw: data, locator: address },
+  listingEvidence(native, address, undefined),
+  { ...admitted, locator: locator(124) },
+  { ...admitted, raw: { ...data, listingVersion: 2 } },
+  { ...admitted, rigAnchor: { ...admitted.rigAnchor, createProof: proof.split(".")[0] } },
+  { ...admitted, rigAnchor: { ...admitted.rigAnchor, owner: "0x" + "0".repeat(64) } },
+  { ...admitted, rigAnchor: { ...admitted.rigAnchor, metadata: { ...metadata, networkBinding: {} } } },
+]) {
+  assert.equal((await graphFor(refused)).reason, "listing reference failed");
+  assert.equal(await checkReference(refused), false);
+}
+
 for (const change of [
   { owner: "0x" + "0".repeat(64) }, { storageAddress: "stor-" + "0".repeat(40) }, { programName: "other" },
   { metadata: { ...metadata, networkBinding: {} } }, { data: { ...data, listingVersion: 2 } },
