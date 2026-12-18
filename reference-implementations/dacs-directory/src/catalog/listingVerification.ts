@@ -260,11 +260,14 @@ async function verifyListingArtifact(
     return invalid("NORMATIVE_LISTING_INVALID");
   }
   if (rig) {
+    // The SDK's "demos-testnet" designation belongs only to the independently
+    // verified CREATE metadata, never to the signed Listing itself.
     const hasSignedPin = raw.pinVersion === rig.pinVersion || profile?.pinVersion === rig.pinVersion;
     if ((!pinnedByCreate && !hasSignedPin) || designations.some(fields =>
       (fields?.pinVersion !== undefined && fields.pinVersion !== rig.pinVersion) ||
       (fields?.chainIdentity !== undefined && fields.chainIdentity !== rig.chainIdentity) ||
-      (fields?.network !== undefined && fields.network !== "rig" && fields.network !== "demos-testnet"))) {
+      (fields?.network !== undefined && fields.network !== "rig") ||
+      (fields?.kind !== undefined && fields.kind !== "rig"))) {
       return invalid("NORMATIVE_LISTING_INVALID");
     }
   }

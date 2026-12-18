@@ -25,7 +25,12 @@ function signed(fields: Record<string, unknown>) {
 const listing = signed({ pinVersion: stamp.pinVersion, chainIdentity: stamp.chainIdentity });
 assert.ok(await verifyListing(listing));
 assert.ok(await verifyListing(signed({ profile: { pinVersion: stamp.pinVersion, chainIdentity: stamp.chainIdentity } })));
+const explicitRig = { kind: "rig", network: "rig" };
+assert.ok(await verifyListing(signed({ pinVersion: stamp.pinVersion, ...explicitRig, profile: explicitRig })));
+const contradictions = [{ network: "demos-testnet" }, { network: "testnet" }, { kind: "testnet" }, { kind: "other" }]
+  .flatMap(fields => [fields, { profile: fields }, { networkBinding: fields }]);
 for (const fields of [{}, { pinVersion: "rig/" + "f".repeat(64) },
+  ...contradictions.map(fields => ({ pinVersion: stamp.pinVersion, ...fields })),
   { pinVersion: stamp.pinVersion, chainIdentity: "f".repeat(64) },
   { pinVersion: stamp.pinVersion, profile: { pinVersion: "other" } }]) {
   const wrong = signed(fields);
@@ -56,7 +61,9 @@ async function admit(extra: Record<string, unknown>, corruptSignature = false) {
 assert.ok((await admit({})).ok);
 assert.deepEqual(await admit({}, true), { ok: false, code: "LISTING_SIGNATURE_INVALID" });
 assert.ok((await admit({ pinVersion, profile: { chainIdentity } })).ok);
+assert.ok((await admit({ ...explicitRig, profile: explicitRig })).ok);
 for (const fields of [
+  ...contradictions,
   { profile: { pinVersion: "rig/" + "f".repeat(64) } }, { chainIdentity: "f".repeat(64) },
   { pinVersion, networkBinding: { chainIdentity: "f".repeat(64) } }, { padding: "x".repeat(16_384) },
   ...["http://127.0.0.1:8788", "http://127.0.0.1:8787/path", "http://user@127.0.0.1:8787"]

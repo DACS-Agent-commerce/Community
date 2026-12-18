@@ -76,6 +76,7 @@ assert.equal(await verifyIndexedListing(native, address), null);
 sellerOrigins[0] = data.seller.publicEndpoint;
 
 for (const change of [
+  { network: "rig" },
   { pinVersion: "rig/" + "f".repeat(64) }, { chainIdentity: "f".repeat(64) },
   { endpoint: "http://127.0.0.1:64203/" }, { transportAuthority: "other" }, { bindingId: "0".repeat(64) },
 ]) {
