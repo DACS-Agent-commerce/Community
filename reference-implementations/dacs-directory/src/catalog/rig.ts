@@ -1,4 +1,4 @@
-import { rigSdk } from "./rigSdk.mjs";
+import { rigDirectoryOrigin, rigSdk } from "./rigSdk.mjs";
 import { isIP } from "node:net";
 
 // The reviewed testnet SDK predates /rig. Resolve the optional Node-only
@@ -11,6 +11,7 @@ interface RigSdk {
     signatureChainId: number;
     rpcOrigins: readonly string[];
     sellerOrigins: readonly string[];
+    directoryOrigins: readonly string[];
     record: { pinVersion: string; chainIdentity: string };
     deployment: { payload: { endpoint: string; commit: string; dirty: boolean; reportedVersion: string; artifactSha256: string } };
   };
@@ -40,7 +41,7 @@ function readRig() {
   }
   const label = "rig — not testnet";
   const stamp = { kind: "rig", label, hash: profile.hash, chainIdentity, pinVersion } as const;
-  return { profile, stamp, rpc, host };
+  return { profile, stamp, rpc, host, origin: rigDirectoryOrigin(profile) };
 }
 
 let cached: ReturnType<typeof readRig> | undefined;

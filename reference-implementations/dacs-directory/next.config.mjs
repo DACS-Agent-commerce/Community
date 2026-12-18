@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { rigSdk } from "./src/catalog/rigSdk.mjs";
+import { rigDirectoryOrigin, rigSdk } from "./src/catalog/rigSdk.mjs";
 import { BROWSER_BUFFER_PROVISION, BROWSER_SHIM_FILES } from "./src/shims/browser-shim-files.mjs";
 
 /** @type {import('next').NextConfig} */
@@ -63,6 +63,7 @@ function rigConfig(phase) {
     distDir: ".next-rig",
     env: {
       DACS_BUILD_RIG_HASH: profile.hash,
+      DACS_BUILD_RIG_DIRECTORY: rigDirectoryOrigin(profile),
       DACS_BUILD_RIG_CHAIN: profile.record.chainIdentity,
       DACS_BUILD_RIG_PIN: profile.record.pinVersion,
       DACS_BUILD_RIG_RPC: rpc,

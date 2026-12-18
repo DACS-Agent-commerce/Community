@@ -15,8 +15,9 @@ export async function checkRigStartup(built: boolean) {
   if (!dir) throw new Error("rig requires DACS_DIRECTORY_DATA");
   if (built) {
     const { config } = JSON.parse(readFileSync(".next-rig/required-server-files.json", "utf8"));
-    if (config?.env?.DACS_BUILD_RIG_HASH !== rig.stamp.hash || config.env.DACS_BUILD_RIG_RPC !== rig.rpc) {
-      throw new Error("rebuild with this rig profile and RPC before starting");
+    if (config?.env?.DACS_BUILD_RIG_HASH !== rig.stamp.hash || config.env.DACS_BUILD_RIG_RPC !== rig.rpc ||
+        config.env.DACS_BUILD_RIG_DIRECTORY !== rig.origin) {
+      throw new Error("rebuild with this rig profile, Directory origin and RPC before starting");
     }
   }
   await checkRigNode();

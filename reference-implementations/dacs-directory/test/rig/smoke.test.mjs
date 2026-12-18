@@ -27,17 +27,26 @@ test("admit the exact host3 seller CREATE through scan and index", async t => {
 });
 
 test("signed rig startup, catalog and drift refusals on the SDK loopback node", async t => {
-  const { chain, info, second, options, hash } = await fakeNode(t);
+  const port = process.env.PORT ?? "8788";
+  const origin = "http://127.0.0.1:" + port;
+  const { chain, info, second, options, hash } = await fakeNode(t, { directoryOrigins: [origin] });
   const dir = await mkdtemp(resolve("data", "smoke-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const env = {
     ...process.env, DACS_DIRECTORY_NETWORK: "rig", DACS_DIRECTORY_RIG_PROFILE: options.out,
     DACS_DIRECTORY_DATA: dir, DACS_DIRECTORY_HOST: "127.0.0.1",
+    PORT: port, NEXT_PUBLIC_DIRECTORY_URL: origin,
     EXPECTED_HASH: hash, EXPECTED_RPC: options.rpc, NEXT_TELEMETRY_DISABLED: "1",
   };
   for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
   assert.ok((await child(env)).stderr.includes(hash));
   await child(env, ["--import", "tsx", "test/rig/catalog.ts"]);
+  await child({ ...env, NEXT_PUBLIC_DIRECTORY_URL: origin + "/" });
+  const wrongPort = port === "3401" ? "3402" : "3401";
+  await refused({ ...env, PORT: wrongPort }, /PORT must match/);
+  for (const other of ["", "http://127.0.0.1:" + wrongPort, origin + "/path", origin + "?", origin.replace("//", "//user@")]) {
+    await refused({ ...env, NEXT_PUBLIC_DIRECTORY_URL: other }, /directoryOrigins/);
+  }
   await child({ ...env, DEMOS_RPC: options.rpc + "/", DACS_DIRECTORY_HOST: "192.168.3.2" });
   for (const bad of ["https://example.org", "http://127.0.0.1:1", "http://user@127.0.0.1", options.rpc + "/rpc"]) {
     await refused({ ...env, DEMOS_RPC: bad }, /RPC origin/);
@@ -87,9 +96,7 @@ test("signed rig startup, catalog and drift refusals on the SDK loopback node", 
 });
 
 async function checkWeb(env, second) {
-  const port = Number(process.env.PORT ?? 35473);
-  const base = `http://127.0.0.1:${port}`;
-  env = { ...env, PORT: String(port), NEXT_PUBLIC_DIRECTORY_URL: base };
+  const base = env.NEXT_PUBLIC_DIRECTORY_URL;
   await exec(process.execPath, ["node_modules/next/dist/bin/next", "build"], { env, timeout: 300_000 });
   await child(env, [...check, "--built"]);
   const server = spawn(process.execPath, ["--import", "tsx", "scripts/serve-rig.ts"], { env, stdio: "inherit" });
