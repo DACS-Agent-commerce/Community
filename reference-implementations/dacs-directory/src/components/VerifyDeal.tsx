@@ -52,6 +52,8 @@ export default function VerifyDeal({
   const [result, setResult] = useState<DealVerdict | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const commitmentUnchecked = result?.verdict === "limited" && result.commitment === "unverified";
+
   const run = async () => {
     setState("running"); setError(null); setResult(null);
     try {
@@ -83,11 +85,13 @@ export default function VerifyDeal({
           <div className={`verification-summary ${result.ok ? "ok" : result.verdict === "limited" ? "limited" : "err"}`}>
             <h3>{result.ok
               ? "✓ Evidence is strictly verified"
+              : commitmentUnchecked ? "◇ Signatures and referenced hashes match"
               : result.verdict === "limited"
                 ? "◇ Evidence is internally consistent; copy role unverified"
                 : "✗ Evidence failed verification"}</h3>
             <p>{result.ok
               ? "The required parties signed, the copy role matches its registered address, and every referenced record matches its bundle hash."
+              : commitmentUnchecked ? <>{result.reason}{!result.copyVerified && " The directory also has no registered address for this copy."}</>
               : result.verdict === "limited"
                 ? "Signatures and referenced hashes are consistent, but this directory has no registered address-role binding for the copy."
               : result.reason ?? "One or more cryptographic checks failed."}</p>
@@ -96,7 +100,15 @@ export default function VerifyDeal({
           <ul className="trust-checks" aria-label="Plain-language verification results">
             <li><span className={result.signatures.every((signature) => signature.verdict === "valid") ? "check ok" : "check"}>{result.signatures.every((signature) => signature.verdict === "valid") ? "✓" : "✗"}</span><div><strong>Party signatures</strong><p>Buyer and seller signatures must match the keys named in the bundle.</p></div></li>
             <li><span className={result.refs.every((ref) => ref.verdict === "ok") ? "check ok" : "check"}>{result.refs.every((ref) => ref.verdict === "ok") ? "✓" : "✗"}</span><div><strong>Referenced records</strong><p>Agreement, payment, identity check, and original listing must remain unchanged.</p></div></li>
-            <li><span className={result.ok ? "check ok" : "check"}>{result.ok ? "✓" : result.verdict === "limited" ? "?" : "✗"}</span><div><strong>Expected parties and copy address</strong><p>The buyer, seller, and unhashed anchor role must match this directory&apos;s registered copy.</p></div></li>
+            <li><span className={result.copyVerified ? "check ok" : "check"}>{result.copyVerified ? "✓" : result.verdict === "limited" ? "?" : "✗"}</span><div><strong>Expected parties and copy address</strong><p>The buyer, seller, and unhashed anchor role must match this directory&apos;s registered copy.</p></div></li>
+            {result.commitment && (
+              <li>
+                <span className={result.commitment === "verified" ? "check ok" : "check"}>{result.commitment === "verified" ? "✓" : "?"}</span>
+                <div><strong>Commitment finality</strong><p>{result.commitment === "verified"
+                  ? "The signed commitment and its finalized receipt match this agreement on the pinned rig."
+                  : "Not verified here. Signatures and hashes alone cannot establish when the agreement became final."}</p></div>
+              </li>
+            )}
           </ul>
           <details className="technical-disclosure">
             <summary>Technical checks and identifiers</summary>

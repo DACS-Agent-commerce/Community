@@ -4,7 +4,8 @@ import { NextRequest } from "next/server";
 import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { kitListing, kitSeller } from "../fixtures/kit-listing.js";
 import { bindingFor, dids, maps, registeredDeal, vector } from "../fixtures/current-evidence.js";
-import { fixtureCommitments } from "../fixtures/commitment-proof.js";
+import { commitmentProof, fixtureCommitments } from "../fixtures/commitment-proof.js";
+import { verifyDeal, verifyDealEvidence } from "../../src/components/verify-deal-evidence.js";
 import { indexRegistration } from "../../src/catalog/indexer.js";
 import { loadScanState } from "../../src/catalog/store.js";
 import { refsPassStrictPolicy } from "../../src/catalog/bundlePolicy.js";
@@ -111,6 +112,73 @@ for (const admitted of [true, false]) {
   assert.equal(indexed.deals[0].refsVerified, admitted);
 }
 storage.mock.restore();
+
+// Use the completed CREATE-bound deal and the same verdict as the browser button.
+// The test authority authenticates fixture receipts only. The deployed UI has no such adapter.
+const { raw: nativeListing, rigAnchor } = listingEvidence({ ...write, owner }, locator, { [locator]: proof });
+const registrationReply = { owners: { buyer: dids[0], seller: dids[1] },
+  buyerBundleRef: deal.locators.buyer, sellerBundleRef: deal.locators.seller };
+const browser = mock.method(globalThis, "fetch", async (input: string) => {
+  const { pathname, searchParams } = new URL(input, "http://127.0.0.1");
+  if (pathname === "/api/dacs/deal-owners") return Response.json(registrationReply);
+  assert.equal(pathname, "/api/dacs/artifact");
+  if (searchParams.has("listing")) {
+    assert.equal(searchParams.get("contentHash"), (deal.agreement.listingRef as { contentHash: string }).contentHash);
+    return Response.json({ ref: locator, value: nativeListing, rigAnchor, networkProfile: stamp });
+  }
+  return Response.json({ value: maps.get(searchParams.get("ref")!) });
+});
+process.env.DACS_BUILD_RIG_PIN = pinVersion;
+process.env.DACS_BUILD_RIG_CHAIN = chainIdentity;
+process.env.DACS_BUILD_RIG_SELLERS = rig.profile.sellerOrigins.join(",");
+Object.defineProperty(globalThis, "window", { value: {}, configurable: true });
+try {
+  const ref = deal.locators.buyer;
+  const evidence = await verifyDealEvidence(ref, dids[0]);
+  assert.equal(evidence.signaturesOk, true);
+  assert.equal(evidence.refsOk, false);
+  assert.equal(evidence.verification.ok, false);
+  const partial = await verifyDeal(ref, dids[0], dids[1]);
+  assert.equal(partial.verdict, "limited");
+  assert.equal(partial.copyVerified, true);
+  assert.equal(partial.commitment, "unverified");
+  assert.match(partial.reason!, /commitment not verified here/i);
+  assert.equal(partial.ok, false);
+  assert.equal((await verifyDeal(ref, dids[0], dids[0])).verdict, "fail");
+  maps.set(ref, { ...deal.buyerBundle, anchoredByRole: "seller" });
+  assert.equal((await verifyDeal(ref, dids[0], dids[1])).verdict, "fail");
+  maps.set(ref, deal.buyerBundle);
+  registrationReply.buyerBundleRef = "";
+  const unregistered = await verifyDeal(ref, dids[0], dids[1]);
+  assert.equal(unregistered.verdict, "limited");
+  assert.equal(unregistered.copyVerified, false);
+  assert.equal(unregistered.commitment, "unverified");
+  registrationReply.buyerBundleRef = ref;
+
+  maps.set(deal.locators.agreement, { ...deal.agreement, generatedAt: 0 });
+  await assert.rejects(verifyDeal(ref, dids[0], dids[1]), /agreement reference failed/);
+  maps.set(deal.locators.agreement, deal.agreement);
+
+  const signed = commitmentProof(deal.agreement, deal.agreement.listingRef as Record<string, unknown>);
+  const verifier = { pinVersion, chainIdentity, verifyReceipt: fixtureCommitments.verifyReceipt, resolve: async () => signed };
+  const verified = await verifyDeal(ref, dids[0], dids[1], verifier);
+  assert.equal(verified.verdict, "strict-pass");
+  assert.equal(verified.commitment, "verified");
+  for (const change of [{ chainIdentity: "f".repeat(64) }, { pinVersion: "rig/other" }]) {
+    await assert.rejects(verifyDeal(ref, dids[0], dids[1], { ...verifier, ...change }), /rig network/);
+  }
+  signed.record.createdAt = 2;
+  await assert.rejects(verifyDeal(ref, dids[0], dids[1], verifier), /unauthenticated session orchestrator signature/);
+  signed.record.createdAt = 1;
+  signed.receipt.blockRef!.timestamp = 91;
+  await assert.rejects(verifyDeal(ref, dids[0], dids[1], verifier), /receipt proof rejected/);
+} finally {
+  Reflect.deleteProperty(globalThis, "window");
+  browser.mock.restore();
+  delete process.env.DACS_BUILD_RIG_PIN;
+  delete process.env.DACS_BUILD_RIG_CHAIN;
+  delete process.env.DACS_BUILD_RIG_SELLERS;
+}
 
 // Exercise the separate strict policy layered on the legacy SDK's ref verdicts.
 const agreement = { jobId: "rig-legacy", buyer: dids[0], seller: dids[1], listingRef: locator };

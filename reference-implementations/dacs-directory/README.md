@@ -503,7 +503,11 @@ base64url-patched Buffer).
   finalized receipt evidence, including network/profile, transaction, writer and nonce.
   Its network reads must bound bytes before decoding and honor the supplied deadline.
   This app ships without a Demos consensus authenticator, so its default indexer
-  withholds committed credit. Node observations, saved verdicts, signatures alone
+  withholds committed credit. For a completed current-profile rig deal, Verify Deal
+  shows “Commitment not verified here” after the signature, reference and Listing
+  checks pass. The browser checks the registered copy separately. A conflicting
+  copy role, invalid proof or verifier for a different rig fails verification.
+  Node observations, saved verdicts, signatures alone
   and injected candidate timestamps cannot enable credit. Tests use a separate signed
   fixture finality profile; that profile does not authenticate Demos consensus.
 - **Authority proof integration is pending.** Current graph and identity-tier paths
