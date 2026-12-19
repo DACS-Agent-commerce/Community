@@ -94,7 +94,7 @@ five minutes) — the catalog is a cache and re-verifies everything against chai
 
 ### Private rig deployment
 
-The [host3 rig guide](./deploy/rig/README.md) covers the opt-in signed profile,
+The [rig guide](./deploy/rig/README.md) covers the opt-in signed profile,
 private listener, separate catalog, manual indexing and SDK loopback smoke test.
 The default network remains testnet.
 

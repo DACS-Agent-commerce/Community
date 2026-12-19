@@ -149,8 +149,8 @@ test("testnet deal references use stored Listing verification and cannot opt int
   }), false);
 });
 
-test("the host3 seller Listing and its CREATE are refused without a rig selector", async () => {
-  const create = JSON.parse(readFileSync(new URL("./fixtures/host3-listing-create.json", import.meta.url), "utf8"));
+test("the rig seller Listing and its CREATE are refused without a rig selector", async () => {
+  const create = JSON.parse(readFileSync(new URL("./fixtures/rig-listing-create.json", import.meta.url), "utf8"));
   assert.equal(await verifyListing(create.data), null);
   assert.equal(await verifyStoredListing(create.data, create.storageAddress), null);
   assert.equal((await verifyAnchoredListingResult(create, create.storageAddress)).ok, false);

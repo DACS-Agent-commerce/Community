@@ -1,4 +1,4 @@
-# Private Directory on host3
+# Private Directory on the rig network
 
 **rig — not testnet**. Run this on the private four-node Demos rig with valueless coins. Keep the listener, RPC and catalog private. Leave the testnet service, timer and public reverse proxy alone. These checks detect node drift using self-reported data. They cannot authenticate the node or establish consensus.
 
@@ -13,9 +13,9 @@ Use a Directory origin listed in the signed profile’s `directoryOrigins` and s
 ```bash
 export DACS_DIRECTORY_NETWORK=rig
 export DACS_DIRECTORY_SDK_PATH="$(cd ../../../sdk-rig && pwd -P)"
-export DACS_DIRECTORY_RIG_PROFILE="$HOME/host3-rig/profile.json"
-export DACS_DIRECTORY_RIG_PROFILE_SHA256="$(cat /etc/dacs/host3-profile.sha256)"
-export DACS_DIRECTORY_DATA="$HOME/host3-rig/directory-$DACS_DIRECTORY_RIG_PROFILE_SHA256"
+export DACS_DIRECTORY_RIG_PROFILE="$HOME/dacs-rig/profile.json"
+export DACS_DIRECTORY_RIG_PROFILE_SHA256="$(cat /etc/dacs/rig-profile.sha256)"
+export DACS_DIRECTORY_DATA="$HOME/dacs-rig/directory-$DACS_DIRECTORY_RIG_PROFILE_SHA256"
 export DACS_DIRECTORY_HOST=127.0.0.1 PORT=8788
 export NEXT_PUBLIC_DIRECTORY_URL="http://127.0.0.1:$PORT"
 export NEXT_TELEMETRY_DISABLED=1

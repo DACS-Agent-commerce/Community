@@ -28,8 +28,8 @@ const refused = async (env, pattern, args) => {
   await assert.rejects(child(env, args), error => error.code === 1 && pattern.test(error.stderr));
 };
 
-test("admit the exact host3 seller CREATE through scan and index", async t => {
-  const dir = await mkdtemp(resolve("data", "host3-"));
+test("admit the exact rig seller CREATE through scan and index", async t => {
+  const dir = await mkdtemp(resolve("data", "rig-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const env = {
     ...process.env, DACS_DIRECTORY_NETWORK: "rig", DACS_DIRECTORY_RIG_PROFILE: "/fixture",
@@ -37,7 +37,7 @@ test("admit the exact host3 seller CREATE through scan and index", async t => {
     PORT: "8788", NEXT_PUBLIC_DIRECTORY_URL: "http://127.0.0.1:8788",
   };
   for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
-  await child(env, ["--experimental-test-module-mocks", "--import", "tsx", "test/rig/host3.ts"]);
+  await child(env, ["--experimental-test-module-mocks", "--import", "tsx", "test/rig/listing-create.ts"]);
 });
 
 test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" : "fixture"} loopback node`, async t => {

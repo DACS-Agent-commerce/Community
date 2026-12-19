@@ -5,10 +5,10 @@ import { once } from "node:events";
 import { mock } from "node:test";
 import { canonicalize, sha256Hex } from "@kynesyslabs/dacs/canonical";
 
-// Verbatim request.content.exactCreate from the approved host3 CREATE.
+// Verbatim request.content.exactCreate from the approved rig CREATE.
 // The private operator profile was not exported. Supply its public facts at
 // the SDK loader boundary. smoke.test.mjs separately exercises real profiles.
-const bytes = readFileSync(new URL("../fixtures/host3-listing-create.json", import.meta.url), "utf8").trimEnd();
+const bytes = readFileSync(new URL("../fixtures/rig-listing-create.json", import.meta.url), "utf8").trimEnd();
 const create = JSON.parse(bytes);
 const { data, metadata, storageAddress: address } = create;
 const pinVersion = "rig/7b813383018f73ac36675f8c9e00c25f4caa35bf00762f70a4a423cc1530e3e3";
@@ -116,11 +116,11 @@ assert.equal(await verifyListing(data), null);
 assert.equal(await verifyStoredListing(data, address), null);
 assert.equal((await verifyAnchoredListingResult(native, address)).ok, false);
 
-// A buyer can sign a pre-commit abort without the host3 seller's private key.
+// A buyer can sign a pre-commit abort without the rig seller's private key.
 // Exercise the real signed graph, including its exact Listing tuple and validity.
 const bundleRef = locator(123);
 const scope = {
-  bundleVersion: "1", jobId: "host3-abort", outcome: "aborted-by-self",
+  bundleVersion: "1", jobId: "rig-abort", outcome: "aborted-by-self",
   listingRef: { listingId: summary.listingId, version: summary.version, contentHash: summary.contentHash },
   parties: [
     { role: "buyer", primaryClaim: dids[0], bundleHash: "a".repeat(64) },
