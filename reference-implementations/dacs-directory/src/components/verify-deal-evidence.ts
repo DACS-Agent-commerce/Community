@@ -1,11 +1,11 @@
 import { ed25519Verify, publicKeyFromRaw } from "@kynesyslabs/dacs/crypto";
 import { verifyBundleCore, type BundleVerification } from "../../vendor/dacs-sdk/dist/agent/verifyBundleCore.js";
-import { hasRequiredBundleSignatures, refsPassStrictPolicy, type ResolvedArtifact } from "../catalog/bundlePolicy.js";
+import { bundleMatchesRegisteredAnchor, hasRequiredBundleSignatures, registeredAnchorRole, refsPassStrictPolicy, type ResolvedArtifact } from "../catalog/bundlePolicy.js";
 import { usesCurrentBundleProfile } from "../catalog/bundleProfile.js";
 import { buildCurrentEvidenceGraph } from "../catalog/evidenceGraph.js";
 import { legacySessionAnchorName } from "../catalog/legacySessionAnchorName.js";
 import { listingNetworkPin } from "../catalog/rig.js";
-import { fetchArtifact, fetchDealListing } from "./verify-deal-requests.js";
+import { fetchArtifact, fetchDealListing, registeredBundleRefs } from "./verify-deal-requests.js";
 
 const keyFromDid = (did: string): Uint8Array | null => {
   const hex = did.match(/(?:^|:)(?:0x)?([0-9a-fA-F]{64})$/)?.[1];
@@ -78,4 +78,50 @@ export async function verifyDealEvidence(bundleRef: string, buyerOwner: string) 
   const signaturesOk = hasRequiredBundleSignatures(verification, rawBundle);
   const refsOk = signaturesOk && await refsPassStrictPolicy(verification, resolvedArtifacts);
   return { verification, signaturesOk, refsOk };
+}
+
+export type DealVerdict = BrowserVerification & { verdict: "strict-pass" | "limited" | "fail" };
+
+/** Check the signed parties and the registered address before presenting a verdict. */
+export async function verifyDeal(bundleRef: string, buyerOwner: string, expectedSeller?: string): Promise<DealVerdict> {
+  const { verification, signaturesOk, refsOk } = await verifyDealEvidence(bundleRef, buyerOwner);
+  const buyer = verification.bundle?.parties.find((p) => p.role === "buyer")?.primaryClaim;
+  const seller = verification.bundle?.parties.find((p) => p.role === "seller")?.primaryClaim;
+  const registered = verification.bundle?.jobId
+    ? await registeredBundleRefs(verification.bundle.jobId, bundleRef) : null;
+  const anchorBindingAvailable = registeredAnchorRole(
+    bundleRef,
+    registered?.buyerBundleRef,
+    registered?.sellerBundleRef,
+  ) !== null;
+  const owners = registered?.owners && typeof registered.owners === "object" &&
+    !Array.isArray(registered.owners) ? registered.owners as Record<string, unknown> : null;
+  const registeredPartiesMatch = typeof owners?.buyer === "string" && typeof owners.seller === "string" &&
+    buyer === owners.buyer && seller === owners.seller;
+  const expectedPartiesMatch = buyer === buyerOwner && (!expectedSeller || seller === expectedSeller) &&
+    (!anchorBindingAvailable || registeredPartiesMatch);
+  const anchorRoleMatches = bundleMatchesRegisteredAnchor(
+    verification.bundle,
+    bundleRef,
+    registered?.buyerBundleRef,
+    registered?.sellerBundleRef,
+  );
+  const internallyConsistent = verification.ok && expectedPartiesMatch && signaturesOk && refsOk;
+  const ok = internallyConsistent && anchorRoleMatches;
+  return {
+    ...verification,
+    ok,
+    verdict: ok ? "strict-pass" : internallyConsistent && !anchorBindingAvailable ? "limited" : "fail",
+    reason: !expectedPartiesMatch
+      ? "bundle parties do not match the expected buyer/seller"
+      : !signaturesOk
+        ? "required buyer/seller signatures are missing or invalid"
+        : !refsOk
+          ? "one or more referenced artifact signatures are missing or invalid"
+          : !anchorBindingAvailable
+            ? "the directory has no registered address-role binding for this bundle, so anchoredByRole cannot be verified"
+            : !anchorRoleMatches
+              ? "bundle anchoredByRole does not match its registered buyer/seller address"
+              : verification.reason,
+  };
 }
