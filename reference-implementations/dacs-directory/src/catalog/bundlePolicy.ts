@@ -6,7 +6,8 @@ import {
 import type { BundleVerification } from "@kynesyslabs/dacs";
 
 import { bundleSignerPolicy, demosSigningIdentity } from "./bundleSignerPolicy.js";
-import { storedListingHash, verifyListing, verifyStoredListing } from "./listingVerification.js";
+import { exactListingTuple } from "./commitmentContext.js";
+import { storedListingHash, verifyReferencedListing, type ListingReference } from "./listingVerification.js";
 import {
   resolvePrimaryClaimKey,
   resolveDemosPrimaryClaimKey,
@@ -120,11 +121,8 @@ export function dedupeVerifiedDeals(deals: DealRecord[]): DealRecord[] {
   });
 }
 
-export interface ResolvedArtifact {
+export interface ResolvedArtifact extends ListingReference {
   kind: string;
-  raw: Record<string, unknown>;
-  /** Exact source pointer, required to select an out-of-band historical import. */
-  locator?: string;
 }
 
 // A current Listing keeps its own hash profile even when a historical bundle
@@ -192,9 +190,7 @@ export async function verifyReferencedArtifactSignature(
   partyClaims: Set<string> = new Set(),
   resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
 ): Promise<boolean> {
-  if (artifact.kind === "dacs-1-listing") return (artifact.locator
-    ? await verifyStoredListing(artifact.raw, artifact.locator, resolveKey)
-    : await verifyListing(artifact.raw, resolveKey)) !== null;
+  if (artifact.kind === "dacs-1-listing") return (await verifyReferencedListing(artifact, resolveKey)) !== null;
   const separator = SEPARATORS[artifact.kind];
   if (!separator) return false;
   const raw = artifact.raw;
@@ -265,10 +261,10 @@ export async function refsPassStrictPolicy(
     try {
       if (referenceHash(artifact, want.contentHash) !== want.contentHash) return false;
       if (artifact.kind === "dacs-1-listing") {
-        const listing = artifact.locator
-          ? await verifyStoredListing(artifact.raw, artifact.locator, resolveKey)
-          : await verifyListing(artifact.raw, resolveKey);
+        const listing = await verifyReferencedListing(artifact, resolveKey);
         if (listing?.contentHash !== want.contentHash) return false;
+        if (artifact.rigAnchor && (demosSigningIdentity(listing.sellerClaim) !== demosSigningIdentity(bundleSellers[0].primaryClaim) ||
+            !exactListingTuple({ ...verification.bundle?.listingRef }, artifact.raw))) return false;
       }
     } catch {
       return false;

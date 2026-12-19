@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,9 +27,26 @@ test("GCR creates a fresh seed folder at 0750 and seed at 0600 under umask 0", (
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = join(root, "data");
   authenticate(data);
+  assert.deepEqual(readdirSync(data), [".indexer-seed"]);
   assert.equal(mode(data), 0o750);
   assert.equal(mode(join(data, ".indexer-seed")), 0o600);
   assert.match(readFileSync(join(data, ".indexer-seed"), "utf8"), /^[0-9a-f]{64}\n$/);
+});
+
+test("GCR respects existing testnet stamps and refuses foreign data before creating a seed", t => {
+  const root = mkdtempSync(join(tmpdir(), "gcr-stamp-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stamp = join(root, ".dacs-directory-network");
+  for (const foreign of ["rig/" + "a".repeat(64), "testnet\n", ""]) {
+    writeFileSync(stamp, foreign);
+    assert.throws(() => authenticate(root), /network or rig profile mismatch/);
+    assert.deepEqual(readdirSync(root), [".dacs-directory-network"]);
+    assert.equal(readFileSync(stamp, "utf8"), foreign);
+  }
+  writeFileSync(stamp, "testnet");
+  const before = statSync(stamp, { bigint: true });
+  authenticate(root);
+  assert.equal(statSync(stamp, { bigint: true }).ctimeNs, before.ctimeNs);
 });
 
 test("GCR creates every missing parent at 0750, including paths with spaces", (t) => {
@@ -72,6 +89,7 @@ test("GCR reuses the existing seed without changing its bytes, timestamps or per
   const first = authenticate(root);
   const second = authenticate(root);
   const after = statSync(seed, { bigint: true });
+  assert.deepEqual(readdirSync(root), [".indexer-seed"]);
   assert.equal(second.identity, first.identity);
   assert.equal(readFileSync(seed, "utf8"), bytes);
   assert.equal(mode(root), 0o711);

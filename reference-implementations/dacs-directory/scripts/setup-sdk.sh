@@ -4,6 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SDK_REV="3904d704fb540e6e1d7dd502a0be29f20569c92d"
 
+network="${DACS_DIRECTORY_NETWORK:-testnet}"
+if [[ -n ${DACS_DIRECTORY_SDK_PATH:-} && "$network" != rig ]]; then
+  echo "DACS_DIRECTORY_SDK_PATH is rig only" >&2
+  exit 1
+fi
+if [[ "$network" = rig && -z ${DACS_DIRECTORY_SDK_PATH:-} ]]; then
+  echo "rig setup requires DACS_DIRECTORY_SDK_PATH" >&2
+  exit 1
+fi
+
 # The SDK repository is public, so the clone needs no credentials. When a
 # narrowly scoped, read-only token is set as DACS_SDK_GITHUB_TOKEN, it only
 # authenticates that clone. The credential is passed through Git's
@@ -51,7 +61,7 @@ require_pinned_dist() {
   fi
 }
 
-if [ -d vendor/dacs-sdk/dist ] && [ ! -d vendor/dacs-sdk/.git ]; then
+if [ -d vendor/dacs-sdk/dist ] && { [ ! -d vendor/dacs-sdk/.git ] || [ "$network" = rig ]; }; then
   # A packaged build is accepted only when its bytes are the pinned build of
   # the pinned commit; the marker alone is not evidence.
   if [ "$(cat "$SDK_REV_MARKER" 2>/dev/null)" != "$SDK_REV" ]; then
@@ -94,12 +104,21 @@ else
   require_pinned_dist --manifest "$SDK_MANIFEST"
   printf '%s' "$SDK_REV" > "$SDK_REV_MARKER"
 fi
+if [[ "$network" = rig ]]; then
+  bash scripts/setup-rig-sdk.sh
+fi
 if [ "${DACS_SKIP_APP_INSTALL:-0}" != "1" ]; then
   npm ci --no-audit --no-fund
 fi
 # Seed the (gitignored, runtime-mutated) registrations file from the example
 # so a fresh clone has demo data without the file churning in git.
-if [ ! -f data/registrations.json ] && [ -f data/registrations.example.json ]; then
+stamp=data/.dacs-directory-network
+if [[ "$network" = testnet && ! -f data/registrations.json && -f data/registrations.example.json ]] &&
+  [[ ! -e "$stamp" || ( -f "$stamp" && ! -L "$stamp" && "$(<"$stamp")" = testnet ) ]]; then
   cp data/registrations.example.json data/registrations.json
 fi
-echo "setup complete — npm run index (seed/refresh catalog), then npm run dev"
+if [[ "$network" = rig ]]; then
+  echo "setup complete — npm run check:rig, npm run build, then npm run start:rig"
+else
+  echo "setup complete — npm run index (seed/refresh catalog), then npm run dev"
+fi

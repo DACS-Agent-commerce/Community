@@ -14,10 +14,13 @@ import {
   revocationLogicalAddress,
   verifyListing,
   verifyListingResult,
+  verifyStoredListing,
+  verifyAnchoredListingResult,
 } from "../src/catalog/listingVerification.js";
 import { sdkIdentityPresentationVerifier, sdkListingSignatureVerifier } from "../src/catalog/sdkReaderVerifiers.js";
 import { checkListingRevocation } from "../vendor/dacs-sdk/dist/agent/listingValidation.js";
 import { LISTING_REJECTION_MESSAGES } from "../src/catalog/listingAdmission.js";
+import { verifyReferencedArtifactSignature } from "../src/catalog/bundlePolicy.js";
 
 const seed = Uint8Array.from(Buffer.from("11".repeat(32), "hex"));
 const privateKey = privateKeyFromSeed(seed);
@@ -133,6 +136,40 @@ test("verifyListing rejects suffix-shaped aliases even when their signatures are
     `did:demos:agent:${publicKeyHex.toUpperCase()}`,
   ]) {
     assert.equal(await verifyListing(signedCurrentListing({}, rejected)), null, rejected);
+  }
+});
+
+test("testnet deal references use stored Listing verification and cannot opt into rig provenance", async () => {
+  const raw = signedCurrentListing();
+  const artifact = { kind: "dacs-1-listing", locator: "stor-" + "0".repeat(40), raw };
+  assert.ok(await verifyReferencedArtifactSignature(artifact));
+  assert.equal(await verifyReferencedArtifactSignature({ ...artifact, raw: { ...raw, listingVersion: 99 } }), false);
+  assert.equal(await verifyReferencedArtifactSignature({
+    ...artifact, rigAnchor: { createProof: "a".repeat(64) + "." + "b".repeat(64) },
+  }), false);
+});
+
+test("the rig seller Listing and its CREATE are refused without a rig selector", async () => {
+  const create = JSON.parse(readFileSync(new URL("./fixtures/rig-listing-create.json", import.meta.url), "utf8"));
+  assert.equal(await verifyListing(create.data), null);
+  assert.equal(await verifyStoredListing(create.data, create.storageAddress), null);
+  assert.equal((await verifyAnchoredListingResult(create, create.storageAddress)).ok, false);
+});
+
+test("default direct and stored readers refuse signed rig designations", async () => {
+  const pinVersion = "rig/" + "a".repeat(64);
+  const chainIdentity = "b".repeat(64);
+  const seller = { ...signedCurrentListing().seller as object, publicEndpoint: "https://seller.example.com" };
+  const locator = "stor-" + "0".repeat(40);
+  assert.ok(await verifyStoredListing(signedCurrentListing({ seller }), locator));
+  for (const fields of [
+    { pinVersion }, { profile: { pinVersion, chainIdentity } }, { pinVersion, chainIdentity },
+    { networkBinding: { pinVersion } }, { network: "rig" }, { profile: { kind: "rig" } },
+  ]) {
+    const listing = signedCurrentListing({ seller, ...fields });
+    assert.ok(isListing(listing));
+    assert.equal(await verifyListing(listing), null);
+    assert.equal(await verifyStoredListing(listing, locator), null);
   }
 });
 

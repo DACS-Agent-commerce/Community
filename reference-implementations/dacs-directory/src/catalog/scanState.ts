@@ -56,6 +56,8 @@ export function normalizeScanState(state: ScanState): NormalizedScanState {
     ...rest,
     ...(tipObservation === null ? {} : { tipObservation }),
     listings: dictionary(state.listings, string),
+    ...(state.rigListingCreates && { rigListingCreates: dictionary(state.rigListingCreates,
+      v => typeof v === "string" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(v)) }),
     // Entries are rekeyed from their own buyer and jobId, which also migrates jobId-keyed state in place.
     deals: dictionary(Object.fromEntries(Object.values(deals)
       .map((deal) => [discoveredDealKey(deal.owners.buyer, deal.jobId), deal])), () => true),

@@ -1,3 +1,6 @@
+import type { ListingEvidence } from "../catalog/commitmentFinality.js";
+import { listingNetworkPin } from "../catalog/rig.js";
+
 /** Deadline for one request VerifyDeal makes while it checks a deal. */
 export const VERIFY_DEAL_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -14,16 +17,42 @@ export class VerifyDealTimeoutError extends Error {
 
 const isTimeout = (error: unknown) => error instanceof DOMException && error.name === "TimeoutError";
 
-/** One artifact read through `/api/dacs/artifact`. Rejects with a `VerifyDealTimeoutError` past the deadline. */
-export async function fetchArtifact(params: string): Promise<Record<string, unknown> | null> {
+interface ArtifactReply {
+  ref?: string;
+  value: Record<string, unknown> | null;
+  rigAnchor?: ListingEvidence["rigAnchor"];
+  networkProfile?: { pinVersion: string; chainIdentity: string };
+}
+
+async function fetchArtifactReply(params: string): Promise<ArtifactReply> {
   try {
     const res = await fetch(`/api/dacs/artifact?${params}`, { signal: AbortSignal.timeout(VERIFY_DEAL_REQUEST_TIMEOUT_MS) });
-    const json = (await res.json()) as { value: Record<string, unknown> | null };
-    return json.value ?? null;
+    return await res.json() as ArtifactReply;
   } catch (error) {
     if (isTimeout(error)) throw new VerifyDealTimeoutError();
     throw error;
   }
+}
+
+/** One artifact read through `/api/dacs/artifact`. Rejects with a `VerifyDealTimeoutError` past the deadline. */
+export async function fetchArtifact(params: string): Promise<Record<string, unknown> | null> {
+  return (await fetchArtifactReply(params)).value ?? null;
+}
+
+/** The proxy supplies provenance separately. Never extract it from the signed value. */
+export async function fetchDealListing(query: { ref: string } | {
+  listingId: string; version: string; seller: string; contentHash: string;
+}): Promise<ListingEvidence | null> {
+  const pin = listingNetworkPin();
+  if (!pin) {
+    if (!("ref" in query)) return null;
+    const raw = await fetchArtifact(`ref=${encodeURIComponent(query.ref)}`);
+    return raw && { raw, locator: query.ref };
+  }
+  const { ref, value, rigAnchor, networkProfile } = await fetchArtifactReply(new URLSearchParams({ listing: "1", ...query }).toString());
+  if (!ref || ("ref" in query && query.ref !== ref) || !value || !rigAnchor ||
+      networkProfile?.pinVersion !== pin.pinVersion || networkProfile.chainIdentity !== pin.chainIdentity) return null;
+  return { raw: value, locator: ref, rigAnchor };
 }
 
 /**

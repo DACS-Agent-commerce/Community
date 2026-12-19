@@ -87,6 +87,15 @@ const request = (body: Record<string, unknown>) => new NextRequest(
   },
 );
 
+test("testnet builder keeps HTTPS endpoints and refuses private HTTP seller origins", async () => {
+  const allowed = await POST(request({ ...base, publicEndpoint: " https://seller.example.org/api " }));
+  assert.equal(allowed.status, 200);
+  assert.ok((await allowed.json()).identityMessage);
+  const blocked = await POST(request({ ...base, publicEndpoint: "http://127.0.0.1:8787" }));
+  assert.equal(blocked.status, 400);
+  assert.match((await blocked.json()).error, /safe HTTPS URL/);
+});
+
 test("Listing signature decoding and verifier exceptions refuse transaction release", async (t) => {
   t.mock.method(Date, "now", () => 1_810_000_000_000);
   t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {

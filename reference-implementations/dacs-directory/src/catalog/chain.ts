@@ -1,3 +1,4 @@
+import { demosRpc } from "./rig.js";
 /**
  * Chain reads for the Next app.
  *
@@ -14,7 +15,7 @@ import { RawJsonAdmissionError } from "@kynesyslabs/dacs/canonical";
 import { boundedJson, storageArtifactResponseJson, storageResponseJson, StorageResponseTooLarge } from "./artifactLimits.js";
 import { sha256Hex } from "./canonical.js";
 
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 const STORAGE_READ_TIMEOUT_MS = 15_000;
 export const LIVE_STORAGE_SALT = "";
 export const LEGACY_STORAGE_SALT = "dacs:v1";

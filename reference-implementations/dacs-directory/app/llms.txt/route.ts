@@ -1,8 +1,11 @@
+import { directoryRig } from "@/src/catalog/rig";
+import { networkHeaders } from "@/src/catalog/networkResponse";
 import { directoryBaseUrl } from "@/src/catalog/publicUrl";
 
 export async function GET() {
   const base = directoryBaseUrl();
-  const body = `# DACS Directory
+  const stamp = directoryRig()?.stamp;
+  const body = `# DACS Directory${stamp ? ` — ${stamp.label} · SHA-256 ${stamp.hash}` : ""}
 
 DACS Directory discovers signed, chain-anchored agent services for humans and software agents.
 
@@ -33,5 +36,5 @@ GET ${base}/api/dacs/status returns bounded, public-safe dead-letter and listing
 
 A signed listing proves signing-key control. GCR identity links do not equal a fresh DACS-2 verification. Reputation hints are advisory derivations. Browser verification checks signatures and referenced hashes, but RPC bytes still pass through this server and therefore do not independently prove chain inclusion.
 `;
-  return new Response(body, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } });
+  return new Response(body, { headers: { ...networkHeaders(), "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } });
 }

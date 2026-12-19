@@ -4,6 +4,7 @@
  * chain state and rewrite the catalog cache. Used by the CLI (npm run index)
  * and by POST /api/dacs/reindex (the UI's refresh button).
  */
+import { directoryRig } from "./rig.js";
 import { discoveredDealKey, normalizeScanState, ownArray, SCAN_STATE_SCHEMA_VERSION } from "./scanState.js";
 import { MAX_REGISTRATION_BUNDLE_BINDINGS, parseRegistration } from "./registration.js";
 import { ownerSignedRegistration } from "./registrationSig.js";
@@ -12,7 +13,7 @@ import { canonicalDemosAgentClaim } from "./claimRef.js";
 import { createHash } from "node:crypto";
 import { indexRegistration, listingBindingRejection, type ResolveIdentities } from "./indexer";
 import { readAnchorResult, type AnchorRead } from "./chain";
-import { findValidListingRevocation, revocationSellerClaim, selfSignedListingRevocation, verifyStoredListing } from "./listingVerification";
+import { findValidListingRevocation, revocationSellerClaim, selfSignedListingRevocation, verifyAnchoredListingResult, type VerifiedListing } from "./listingVerification";
 import { catalogBundleBindings, verifyBundleBinding } from "./bundleBinding";
 import {
   readChainTip,
@@ -123,7 +124,9 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   const chainReplaced = control !== null && control.evidenceChain !== served.chainIdentity;
   const tipRegressed = observedChainTip !== null && chainResetRequired(state, observedChainTip, resetThreshold);
   // Decide from the admitted snapshot before clearing readiness for this run.
-  const needsHistoryReplay = chainReplaced || tipRegressed || !scanStateCurrent(state, served.chainIdentity, control);
+  // An existing rig cursor can be past the CREATEs of previously refused Listings.
+  const needsHistoryReplay = chainReplaced || tipRegressed || !scanStateCurrent(state, served.chainIdentity, control) ||
+    Boolean(directoryRig() && !state.rigListingCreates);
   const chainReset = chainReplaced || tipRegressed;
   if (chainReset) {
     const previousCursor = state.lastSeenTxId;
@@ -234,6 +237,10 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     // Before v9, cached deals could carry stale attribution, so they are rebuilt; later
     // entries are kept and the replay adds or refreshes each owner's entry.
     if (needsHistoryReplay && (state.schemaVersion ?? 0) < 9) state.deals = Object.create(null);
+    if (scan.rigListingCreates) {
+      state.rigListingCreates = Object.assign(Object.create(null),
+        needsHistoryReplay ? undefined : state.rigListingCreates, scan.rigListingCreates);
+    }
     for (const [addr, owner] of scan.listings) state.listings[addr] = owner;
     for (const [key, deal] of scan.deals) {
       // Seller copies are matched within one scan window; keep the stored one when this window has none.
@@ -420,7 +427,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
         log(`well-known: ${e.domain} — ${e.error}`);
       }
       for (const agent of crawl.agents) {
-        await ingestWellKnownRevocations(agent);
+        await ingestWellKnownRevocations(agent, state.rigListingCreates);
         const reg = sellerReg(agent.seller) as Registration & { wellKnownDomains?: string[]; discovered?: boolean };
         // agent.json is unsigned: its name never replaces one the owner signed.
         if (agent.displayName && !reg.ownerSigned && reg.displayName.startsWith("agent ")) reg.displayName = agent.displayName;
@@ -566,7 +573,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
 export const WELL_KNOWN_WITHDRAWAL_READS_PER_PASS = 32;
 
 /** Authenticate the listing publisher before letting discovery carriage affect RB-4. */
-export async function ingestWellKnownRevocations(agent: WellKnownAgent): Promise<void> {
+export async function ingestWellKnownRevocations(agent: WellKnownAgent, creates?: Record<string, string>): Promise<void> {
   const domain = normalizeSubmittedDomain(agent.domain);
   const provenance = wellKnownWithdrawalProvenance(agent);
   if (provenance) {
@@ -608,7 +615,7 @@ export async function ingestWellKnownRevocations(agent: WellKnownAgent): Promise
     cache.set(locator, result);
     return result;
   };
-  const listings = new Map<string, Awaited<ReturnType<typeof verifyStoredListing>>>();
+  const listings = new Map<string, VerifiedListing | null>();
   const markers = new Map<string, Awaited<ReturnType<typeof findValidListingRevocation>>>();
   let examined = 0;
   try {
@@ -616,7 +623,10 @@ export async function ingestWellKnownRevocations(agent: WellKnownAgent): Promise
       const { anchor, binding } = jobs[cursor];
       const anchored = await read(anchor);
       if (anchored.status !== "present") continue;
-      if (!listings.has(anchor)) listings.set(anchor, await verifyStoredListing(anchored.record.data, anchor).catch(() => null));
+      if (!listings.has(anchor)) {
+        const result = await verifyAnchoredListingResult(anchored.record, anchor, creates?.[anchor]).catch(() => null);
+        listings.set(anchor, result?.ok ? result.value : null);
+      }
       const listing = listings.get(anchor);
       if (!listing || listingBindingRejection(listing.sellerClaim, anchored.record.owner, agent.seller) ||
           listing.contentHash !== agent.contentHashes[anchor]) continue;

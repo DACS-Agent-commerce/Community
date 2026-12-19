@@ -1,10 +1,11 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * POST /api/dacs/reindex — full reindex to the chain tip (the UI's refresh
  * button). Scans new txs, re-verifies everything, rewrites the catalog.
  * Concurrent requests join the in-flight run instead of racing the flat-file
  * store. Can take a minute or two: every bundle is re-verified against chain.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { reindexAll, type ReindexSummary } from "@/src/catalog/reindexCore";
 import { requireAdmin } from "@/src/catalog/security";
 import { withDataLock } from "@/src/catalog/store";
@@ -23,9 +24,9 @@ export async function POST(req: NextRequest) {
   }));
   try {
     const summary = await run;
-    return NextResponse.json({ ok: true, joined, ...summary });
+    return directoryJson({ ok: true, joined, ...summary });
   } catch (e) {
-    return NextResponse.json(
+    return directoryJson(
       { ok: false, error: e instanceof Error ? e.message : "reindex failed" },
       { status: 500 },
     );

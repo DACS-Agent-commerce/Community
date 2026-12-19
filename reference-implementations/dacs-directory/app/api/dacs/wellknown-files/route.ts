@@ -1,3 +1,4 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * GET /api/dacs/wellknown-files?claim=<did>&domain=<your-domain>
  * Generates the §6.3.5 discovery surface for an agent, ready to host:
@@ -12,7 +13,7 @@
  * incomplete-index reason rather than a partial 200. The per-read 15 s
  * timeout in chain.ts is unchanged.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { parseCciRecord } from "@kynesyslabs/dacs/identity";
 import { readAnchorResult } from "@/src/catalog/chain";
@@ -28,11 +29,11 @@ export async function GET(req: NextRequest) {
     .replace(/^https?:\/\//, "")
     .replace(/\/$/, "");
   const hex = claim?.match(/([0-9a-fA-F]{64})$/)?.[1];
-  if (!claim || !hex) return NextResponse.json({ error: "need ?claim=" }, { status: 400 });
+  if (!claim || !hex) return directoryJson({ error: "need ?claim=" }, { status: 400 });
 
   const seller = loadStoredCatalog().sellers.find((s) => s.primaryClaim === claim);
   if (!seller) {
-    return NextResponse.json(
+    return directoryJson(
       { error: "no indexed listings for that claim — publish/index first" },
       { status: 404 },
     );
@@ -54,21 +55,21 @@ export async function GET(req: NextRequest) {
   ];
   for (const candidate of anchors) {
     if (req.signal.aborted || Date.now() >= deadline) {
-      return NextResponse.json(
+      return directoryJson(
         { error: "listing index incomplete: the request was aborted or the 30 s total deadline was reached" },
         { status: 503 },
       );
     }
     // A malformed locator is classified absent locally, without asking the node.
     if (!/^stor-[0-9a-f]{40}$/.test(candidate.locator)) {
-      return NextResponse.json(
+      return directoryJson(
         { error: `listing anchor for ${candidate.listingId} is not a storage-program address; the index cannot be generated from chain state` },
         { status: 422 },
       );
     }
     const read = await readAnchorResult(candidate.locator, req.signal);
     if (req.signal.aborted || Date.now() >= deadline) {
-      return NextResponse.json(
+      return directoryJson(
         { error: "listing index incomplete: the request was aborted or the 30 s total deadline was reached" },
         { status: 503 },
       );
@@ -77,7 +78,7 @@ export async function GET(req: NextRequest) {
     // an index without it would look complete.
     if (read.status === "unavailable" || read.status === "absent") {
       const reason = read.status === "unavailable" ? read.reason : "the node reports no storage program at the anchor";
-      return NextResponse.json(
+      return directoryJson(
         { error: `listing anchor unavailable for ${candidate.listingId}: the index would be incomplete`, reason },
         { status: 503 },
       );
@@ -110,7 +111,7 @@ export async function GET(req: NextRequest) {
 
   // Check held anchors before calling an all-held seller an empty catalog.
   if (seller.listings.length === 0) {
-    return NextResponse.json(
+    return directoryJson(
       { error: "no indexed listings for that claim — publish/index first" },
       { status: 404 },
     );
@@ -160,7 +161,7 @@ export async function GET(req: NextRequest) {
     2,
   );
 
-  return NextResponse.json({
+  return directoryJson({
     files: {
       "/.well-known/agent.json": agentJson,
       "/.well-known/dacs/listings.json": listingsJson,

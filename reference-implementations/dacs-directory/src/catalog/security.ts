@@ -1,3 +1,4 @@
+import { directoryJson } from "./networkResponse.js";
 import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 
@@ -58,7 +59,7 @@ export function rateLimit(
   bucket.count += 1;
   buckets.set(key, bucket);
   if (bucket.count <= limit) return null;
-  return NextResponse.json(
+  return directoryJson(
     { error: "rate limit exceeded" },
     {
       status: 429,
@@ -81,7 +82,7 @@ export function requireAdmin(req: NextRequest): NextResponse | null {
   const expected = process.env.DACS_ADMIN_TOKEN;
   if (!expected) {
     if (process.env.NODE_ENV !== "production") return null;
-    return NextResponse.json(
+    return directoryJson(
       { error: "administrative endpoint disabled" },
       { status: 503 },
     );
@@ -90,7 +91,7 @@ export function requireAdmin(req: NextRequest): NextResponse | null {
   const actual = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   return equalSecret(actual, expected)
     ? null
-    : NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    : directoryJson({ error: "unauthorized" }, { status: 401 });
 }
 
 export function rejectOversizeRequest(
@@ -99,7 +100,7 @@ export function rejectOversizeRequest(
 ): NextResponse | null {
   const raw = req.headers.get("content-length");
   if (raw && Number(raw) > maxBytes) {
-    return NextResponse.json({ error: "request body too large" }, { status: 413 });
+    return directoryJson({ error: "request body too large" }, { status: 413 });
   }
   return null;
 }
@@ -141,7 +142,7 @@ export async function readRequestJson(
       bytes += chunk.value.byteLength;
       if (bytes > maxBytes) {
         cancel();
-        return { ok: false, response: NextResponse.json({ error: "request body too large" }, { status: 413 }) };
+        return { ok: false, response: directoryJson({ error: "request body too large" }, { status: 413 }) };
       }
       chunks.push(chunk.value);
     }
@@ -154,7 +155,7 @@ export async function readRequestJson(
     return { ok: true, value };
   } catch {
     cancel();
-    return { ok: false, response: NextResponse.json(
+    return { ok: false, response: directoryJson(
       { error: timedOut ? "request body timed out" : "request body read failed" },
       { status: timedOut ? 408 : 400 },
     ) };

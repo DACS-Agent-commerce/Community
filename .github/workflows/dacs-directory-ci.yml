@@ -56,6 +56,12 @@ jobs:
       - name: Test (includes seed smoke)
         run: npm test
 
+      - name: Rig admission, refusals and production build on loopback
+        env:
+          DACS_RIG_SMOKE_BUILD: "1"
+          PORT: "35473"
+        run: npm run test:rig
+
       # CI's origin is a documentation name, so this is the flagged check;
       # railway.json runs the strict production one.
       - name: Validate directory origin

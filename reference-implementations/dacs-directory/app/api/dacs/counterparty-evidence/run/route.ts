@@ -1,15 +1,15 @@
-import { NextResponse } from "next/server";
+import { directoryJson } from "@/src/catalog/networkResponse";
 
 import { buildCounterpartyEvidenceRun } from "@/src/catalog/counterpartyEvidence";
 
 export const dynamic = "force-dynamic";
 
 export async function POST() {
-  return NextResponse.json(buildCounterpartyEvidenceRun());
+  return directoryJson(buildCounterpartyEvidenceRun());
 }
 
 export async function GET() {
-  return NextResponse.json({
+  return directoryJson({
     serviceId: "counterparty-evidence-receipt",
     method: "POST",
     mode: "fixture",

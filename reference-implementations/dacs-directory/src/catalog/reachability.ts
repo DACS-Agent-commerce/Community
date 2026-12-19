@@ -1,5 +1,9 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import { boundedPublicHttpsRequest, OutboundTargetError, RedirectLimitError } from "./boundedHttps.js";
 import { safePublicEndpoint } from "./publicEndpoint.js";
+import { directoryRig } from "./rig.js";
 import {
   effectiveReachabilityStatus,
   reachabilityHintIsFresh,
@@ -29,19 +33,44 @@ export function reachabilityFromProbeError(error: unknown): ReachabilityHint["st
   return "unreachable";
 }
 
+/** Rig seller origins must be literal loopback or RFC 1918 addresses.
+ * Compare the signed string before parsing. No path, credentials or DNS. */
+function rigSellerOrigin(value: unknown, origins: readonly string[]): string | undefined {
+  if (typeof value !== "string" || !origins.includes(value) || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.origin !== value || (url.protocol !== "http:" && url.protocol !== "https:")) return;
+  const host = url.hostname;
+  if (host === "[::1]" || (isIP(host) === 4 && /^(127|10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host))) return value;
+}
+
+/** One direct HEAD. Stop at the response headers, including on redirects. */
+function rigHead(surface: string, origins: readonly string[]): Promise<number> {
+  if (!rigSellerOrigin(surface, origins)) throw new OutboundTargetError("unapproved rig origin");
+  const request = surface.startsWith("https:") ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    request(surface, {
+      method: "HEAD", agent: false, signal: AbortSignal.timeout(5_000), maxHeaderSize: 16_384,
+    }, response => {
+      resolve(response.statusCode ?? 0);
+      response.destroy();
+    }).on("error", reject).end();
+  });
+}
+
 /** Probe only network reachability; an HTTP error response still proves reachability. */
 export async function probeReachabilitySurface(surface: string): Promise<ReachabilityHint> {
   const checkedAt = Date.now();
   try {
-    const response = await boundedPublicHttpsRequest(surface, {
+    const rig = directoryRig();
+    const status = rig ? await rigHead(surface, rig.profile.sellerOrigins) : (await boundedPublicHttpsRequest(surface, {
       method: "HEAD",
       accept: "*/*",
       maxBytes: 1_024,
       maxRedirects: 3,
       timeoutMs: 5_000,
-    });
+    })).status;
     return {
-      status: response.status >= 100 && response.status <= 599 ? "reachable" : "unreachable",
+      status: status >= 100 && status <= 599 ? "reachable" : "unreachable",
       checkedAt,
       surface,
     };
@@ -79,6 +108,7 @@ export async function refreshReachabilityHints(
   const maxProbes = boundedInt(options.maxProbes ?? process.env.DACS_REACHABILITY_MAX_PROBES, 20, 1, 100);
   const concurrency = boundedInt(options.concurrency ?? process.env.DACS_REACHABILITY_CONCURRENCY, 5, 1, 10);
   const probe = options.probe ?? probeReachabilitySurface;
+  const rig = directoryRig();
   const prior = new Map<string, ListingSummary>();
   for (const seller of priorSellers) {
     for (const listing of seller.listings) prior.set(listingKey(seller.primaryClaim, listing), listing);
@@ -87,7 +117,8 @@ export async function refreshReachabilityHints(
   const due: Array<{ key: string; listing: ListingSummary; surface: string }> = [];
   for (const seller of sellers) {
     for (const listing of seller.listings) {
-      const surface = safePublicEndpoint(listing.publicEndpoint);
+      const surface = rig ? rigSellerOrigin(listing.publicEndpoint, rig.profile.sellerOrigins)
+        : safePublicEndpoint(listing.publicEndpoint);
       if (!surface || listing.status !== "active") {
         listing.reachabilityHint = undefined;
         continue;

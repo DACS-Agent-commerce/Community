@@ -1,6 +1,7 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /** GET /api/dacs/deal-owners?jobId=[&bundleRef=] — catalog lookup for a deal's anchor owners
  *  (used when a bundle copy doesn't name the buyer, e.g. seller-anchored copies). */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { canonicalDemosAgentClaim } from "@/src/catalog/claimRef";
 import { ownArray } from "@/src/catalog/scanState";
 import { artifactOwner, canonicalProgramOwner, loadCatalog, loadScanState } from "@/src/catalog/store";
@@ -23,7 +24,7 @@ const sellerRef = (deal: RegisteredDeal) => deal.owners.seller ? deal.sellerBund
  */
 export async function GET(req: NextRequest) {
   const jobId = req.nextUrl.searchParams.get("jobId")?.trim();
-  if (!jobId) return NextResponse.json({ error: "need ?jobId=" }, { status: 400 });
+  if (!jobId) return directoryJson({ error: "need ?jobId=" }, { status: 400 });
   const bundleRef = req.nextUrl.searchParams.get("bundleRef")?.trim() || undefined;
   const state = loadScanState();
   const bindings = ownArray(state.bundleBindings, jobId);
@@ -55,11 +56,11 @@ export async function GET(req: NextRequest) {
   }
   const [only] = distinct.values();
   if (distinct.size === 1 && only.owners.seller) {
-    return NextResponse.json({
+    return directoryJson({
       owners: only.owners,
       buyerBundleRef: only.buyerBundleRef,
       sellerBundleRef: sellerRef(only) ?? null,
     });
   }
-  return NextResponse.json({ owners: null, buyerBundleRef: null });
+  return directoryJson({ owners: null, buyerBundleRef: null });
 }

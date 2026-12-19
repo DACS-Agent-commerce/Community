@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
+import { directoryJson } from "@/src/catalog/networkResponse";
+import { NextRequest } from "next/server";
 import { contentHash } from "@/src/catalog/canonical";
 import { keysetPage, parseBindingPage } from "@/src/catalog/pagination";
 import { loadScanState } from "@/src/catalog/store";
@@ -26,16 +27,16 @@ export async function GET(
 ) {
   const { jobId } = await params;
   if (jobId.length < 1 || jobId.length > 160) {
-    return NextResponse.json({ error: "jobId must be 1-160 characters" }, { status: 400 });
+    return directoryJson({ error: "jobId must be 1-160 characters" }, { status: 400 });
   }
   const page = parseBindingPage(request.nextUrl.searchParams.get("limit"), request.nextUrl.searchParams.get("cursor"));
-  if (!page.ok) return NextResponse.json({ error: page.error }, { status: 400 });
+  if (!page.ok) return directoryJson({ error: page.error }, { status: 400 });
   const stored = loadScanState().bundleBindings;
   const candidates = stored && Object.prototype.hasOwnProperty.call(stored, jobId) ? stored[jobId] ?? [] : [];
   // A plain request serves the stored bindings as they are: no hashing, no sorting, order unspecified.
-  if (page.limit === undefined && page.after === undefined) return NextResponse.json({ bindings: candidates });
+  if (page.limit === undefined && page.after === undefined) return directoryJson({ bindings: candidates });
   const byContentHash = new Map(candidates.map((binding) => [contentHash(binding), binding]));
   const { values, next } = keysetPage([...byContentHash].map(([key, value]) => ({ key, value })), page);
-  if (page.limit === undefined) return NextResponse.json({ bindings: values });
-  return NextResponse.json({ bindings: values, total: byContentHash.size, cursor: next });
+  if (page.limit === undefined) return directoryJson({ bindings: values });
+  return directoryJson({ bindings: values, total: byContentHash.size, cursor: next });
 }

@@ -8,6 +8,15 @@ node scripts/check-node-runtime.mjs
 
 DATA_DIR="${DACS_DIRECTORY_DATA:-${RAILWAY_VOLUME_MOUNT_PATH:-$(pwd)/data}}"
 export DACS_DIRECTORY_DATA="$DATA_DIR"
+if [[ ${DACS_DIRECTORY_NETWORK:-testnet} != testnet ]]; then
+  echo "Railway deployment is testnet only" >&2
+  exit 1
+fi
+stamp="$DATA_DIR/.dacs-directory-network"
+if [[ -e "$stamp" && "$(cat "$stamp")" != testnet ]]; then
+  echo "Railway data directory belongs to another network" >&2
+  exit 1
+fi
 # Match DATA_DIR_MODE for every newly created component, respecting the umask
 # and leaving existing directories unchanged (mkdir -p -m only modes the leaf).
 node -e 'require("node:fs").mkdirSync(process.argv[1], { recursive: true, mode: 0o750 })' "$DATA_DIR"

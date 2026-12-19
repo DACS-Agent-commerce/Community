@@ -1,3 +1,4 @@
+import { demosRpc, directoryRig } from "./rig.js";
 import { canonicalize, contentHash, sha256Hex } from "./canonical.js";
 import { demosSignedTransactionProofHash } from "../sdkDemosWriteEvidence.js";
 
@@ -5,7 +6,7 @@ import { readAnchorRecord } from "./chain.js";
 import { nodeBuildRejection, pinnedChainIdentity, reportedNodeBuild } from "./nodeDeployment.js";
 import { storageResponseJson } from "./artifactLimits.js";
 
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 const PAGE_SIZE = 100;
 const MAX_TRANSACTIONS = 5_000;
 
@@ -42,6 +43,24 @@ async function nodeCall(message: string, data: Record<string, unknown>, signal?:
  * so a failed or hashless genesis read falls back to block one's predecessor.
  */
 async function chainIdentity(signal?: AbortSignal): Promise<string> {
+  const rig = directoryRig();
+  if (rig) {
+    // Private chains can share genesis bytes. Check the named chain and its
+    // confirmed two-block prefix, including the link between the two blocks.
+    const { chain, blockTwoHash } = rig.profile;
+    const served = record(await nodeCall("getChainIdentity", {}, signal));
+    const first = record(await nodeCall("getBlockByNumber", { blockNumber: 1 }, signal));
+    const second = record(await nodeCall("getBlockByNumber", { blockNumber: 2 }, signal));
+    if (served?.genesisHash !== chain.genesisHash || served.chainId !== chain.chainId ||
+        served.genesisDataHash !== chain.genesisDataHash ||
+        first?.number !== 1 || first.status !== "confirmed" || typeof first.hash !== "string" ||
+        !/^[0-9a-f]{64}$/.test(first.hash) || parsedRecord(first.content)?.previousHash !== chain.genesisHash ||
+        second?.number !== 2 || second.status !== "confirmed" || second.hash !== blockTwoHash ||
+        parsedRecord(second.content)?.previousHash !== first.hash) {
+      throw new Error("Demos node does not serve the rig chain");
+    }
+    return chain.genesisHash;
+  }
   const genesis = record(await nodeCall("getBlockByNumber", { blockNumber: 0 }, signal).catch(() => null));
   const genesisHash = typeof genesis?.hash === "string" ? genesis.hash.trim().toLowerCase() : "";
   const genesisNumber = genesis?.number ?? genesis?.id;
@@ -158,11 +177,13 @@ export async function catalogNodeDeployment(signal?: AbortSignal): Promise<
     return { ok: false, reason: `Demos node serves chain ${servedChain}, not the pinned chain` };
   }
   const networkInfo = await nodeCall("getNetworkInfo", {}, signal).catch(() => null);
+  const warning = nodeBuildRejection(networkInfo);
+  if (directoryRig() && warning) return { ok: false, reason: warning };
   return {
     ok: true,
     build: reportedNodeBuild(networkInfo),
     chainIdentity: servedChain,
-    warning: nodeBuildRejection(networkInfo),
+    warning,
   };
 }
 

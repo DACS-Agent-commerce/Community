@@ -1,10 +1,11 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * POST /api/dacs/register — submit a registration. The payload is a POINTER
  * set (primary claim + anchor addresses), not trusted content: everything is
  * verified from chain at index time. MVP: appends to the registration file;
  * the next reindex pass picks it up.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { verifyOwnerSignature } from "@/src/catalog/registrationSig";
 import { parseRegistration } from "@/src/catalog/registration";
 import { rateLimit, readRequestJson } from "@/src/catalog/security";
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
   const input = await readRequestJson(req);
   if (!input.ok) return input.response;
   const parsed = parseRegistration(input.value);
-  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  if (!parsed.ok) return directoryJson({ error: parsed.error }, { status: 400 });
   const body = parsed.value;
 
   // A catalog that carries BundleBindings must serve only BB-4-valid records.
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
   if (body.bundleBindings) {
     const verified = await Promise.all(body.bundleBindings.map((binding) => verifyBundleBinding(binding)));
     if (verified.some((binding) => binding === null)) {
-      return NextResponse.json({ error: "one or more bundleBindings fail DACS-5 BB-4" }, { status: 400 });
+      return directoryJson({ error: "one or more bundleBindings fail DACS-5 BB-4" }, { status: 400 });
     }
     body.bundleBindings = verified.filter((binding) => binding !== null);
   }
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest) {
   if (body.ownerSignature) {
     ownerVerified = await verifyOwnerSignature(body);
     if (!ownerVerified) {
-      return NextResponse.json(
+      return directoryJson(
         { error: "ownerSignature present but invalid (wrong key, stale, or message mismatch)" },
         { status: 400 },
       );
@@ -60,7 +61,7 @@ export async function POST(req: NextRequest) {
     // Once a claim has any registration, replacements must be owner-signed.
     // Third-party submissions may create candidates but cannot seize an entry.
     if (prior && !ownerVerified) {
-      return NextResponse.json(
+      return directoryJson(
         { error: "this agent is already registered — updates must be signed by its key" },
         { status: 403 },
       );
@@ -68,10 +69,10 @@ export async function POST(req: NextRequest) {
     // New entries are bounded; owner-signed updates to existing entries are not.
     if (!prior) {
       if (regs.length >= MAX_REGISTRATIONS) {
-        return NextResponse.json({ error: "registration registry is at capacity" }, { status: 507 });
+        return directoryJson({ error: "registration registry is at capacity" }, { status: 507 });
       }
       if (!ownerVerified && regs.filter((r) => !r.ownerSignature).length >= MAX_UNSIGNED_CANDIDATES) {
-        return NextResponse.json(
+        return directoryJson(
           { error: "unsigned-submission capacity reached — sign the registration with the agent's key" },
           { status: 507 },
         );
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest) {
     if (idx >= 0) regs[idx] = body;
     else regs.push(body);
     saveRegistrations(regs);
-    return NextResponse.json({
+    return directoryJson({
       ok: true,
       ownerVerified,
       queued: true,

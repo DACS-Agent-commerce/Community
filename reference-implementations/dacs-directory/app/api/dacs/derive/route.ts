@@ -1,3 +1,4 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
 /**
  * GET /api/dacs/derive?claim=<did>&serviceId=<id>
  * Resolves the catalog's logical→native binding, then re-reads the anchor and
@@ -5,29 +6,30 @@
  * addresses include the write nonce and therefore cannot be recomputed from a
  * claim/service id alone.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { readAnchorRecord } from "@/src/catalog/chain";
 import { loadCatalog } from "@/src/catalog/store";
-import { listingTitle, ownerClaim, verifyStoredListing } from "@/src/catalog/listingVerification";
+import { verifyIndexedListing } from "@/src/catalog/indexedListing";
+import { listingTitle, ownerClaim } from "@/src/catalog/listingVerification";
 
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
   const claim = q.get("claim")?.trim();
   const serviceId = q.get("serviceId")?.trim();
   if (!claim || !serviceId) {
-    return NextResponse.json({ error: "need ?claim=&serviceId=" }, { status: 400 });
+    return directoryJson({ error: "need ?claim=&serviceId=" }, { status: 400 });
   }
   const summary = loadCatalog().sellers
     .find((s) => s.primaryClaim === claim)
     ?.listings.find((l) => l.listingId === serviceId);
   if (!summary) {
-    return NextResponse.json({ found: false, valid: false, error: "listing binding is not indexed" }, { status: 404 });
+    return directoryJson({ found: false, valid: false, error: "listing binding is not indexed" }, { status: 404 });
   }
   const address = summary.anchor.locator;
   const anchored = await readAnchorRecord(address);
-  const verified = anchored ? await verifyStoredListing(anchored.data, address) : null;
+  const verified = anchored ? await verifyIndexedListing(anchored, address) : null;
   const valid = !!verified && verified.contentHash === summary.contentHash && ownerClaim(anchored?.owner) === claim.toLowerCase();
-  return NextResponse.json({
+  return directoryJson({
     address,
     found: !!anchored,
     valid,
