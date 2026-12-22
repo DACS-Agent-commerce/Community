@@ -11,6 +11,7 @@ const { asSavedByAnEarlierRelease, db, emptyIndex, failedRun, killAt, LAST_UPDAT
 const { CreateHistory, historyListing, historySeller } = await import("./fixtures/rig-create-history.js");
 const { resetScenarios } = await import("./fixtures/reset-scenarios.js");
 const { locator, revocationMarker } = await import("./fixtures/kit-listing.js");
+const { blockToSave } = await import("../src/catalog/savedBlock.js");
 const { SCAN_STATE_SCHEMA_VERSION } = await import("../src/catalog/scanState.js");
 const { POST: indexNow } = await import("../app/api/dacs/index-now/route.js");
 
@@ -113,6 +114,31 @@ for (const [name, silence, reason] of [
   });
 }
 
+const noSuchBlock = () => Response.json({ result: 200, response: null });
+/** Answer the first read of the saved block with "no such block" and every later one with `then`. */
+function missingOnce(then: () => Response): void {
+  let reads = 0;
+  node.history.blockReplies.set(savedBlock, () => ++reads === 1 ? noSuchBlock() : then());
+}
+for (const [name, then, reason] of [
+  ["the second reading gives the block", () => node.history.confirmedBlock(5), /has no block 1005, and it gave that block when asked again/],
+  ["the second reading fails", () => new Response("", { status: 503 }), /has no block 1005, and block 1005 could not be read: .*503/],
+] as const) {
+  test(`one "no such block" answer on an unchanged network clears nothing: ${name}`, async () => {
+    await indexed();
+    const before = kept();
+    node.history.transfers(2);
+    missingOnce(then);
+    assert.match(await failedRun(), reason);
+    assert.deepEqual(kept(), before);
+    assert.deepEqual(listedIds(), ["old"]);
+    assert.equal((await shown()).state, "update-failed");
+    node.history.blockReplies.clear();
+    await run();
+    assert.equal(lastRunStart(), 3, "the next run is an ordinary one");
+  });
+}
+
 test("a network restored from an older copy is noticed by the far-below rule after a run that failed on the block", async () => {
   await indexed();
   process.env.DACS_SCAN_RESET_THRESHOLD = "2";
@@ -206,6 +232,130 @@ test("index-now changes nothing while the saved block cannot be read", async () 
   node.history.blockReplies.clear();
   assert.equal((await askIndexNow()).status, 200);
 });
+
+test("index-now clears nothing after one \"no such block\" answer on an unchanged network", async () => {
+  await indexedRegistration();
+  const before = kept();
+  node.history.transfers(2);
+  missingOnce(() => node.history.confirmedBlock(5));
+  const reply = await askIndexNow();
+  assert.equal(reply.status, 503);
+  assert.match((await reply.json()).error, /it gave that block when asked again/);
+  assert.deepEqual(kept(), before);
+});
+
+// ── A history that changes between the scan and the read of the new position's block ──
+
+/** `listing` is withdrawn right after it was created; 20 transfers follow. Its transactions have hashes of their own. */
+function restoredWithWithdrawal(listing: ReturnType<typeof historyListing>): typeof node.history {
+  const restored = newNetwork("second", "first");
+  restored.create(listing);
+  restored.program(locator(1), historySeller.owner, "withdrawal", revocationMarker(historySeller, listing, Date.now()));
+  restored.transfers(20);
+  for (const row of restored.rows.slice(1)) row.hash = row.id.toString(16).padStart(64, "b");
+  return restored;
+}
+
+test("a block of another history is not saved with the position the scan read", async () => {
+  emptyIndex();
+  // A verified withdrawal is kept for good, so each test that withdraws a Listing has its own.
+  const listing = historyListing("switched");
+  node.history.create(listing);
+  node.history.transfers(6);
+  await run();
+  assert.deepEqual(listedIds(), ["switched"]);
+  const before = kept();
+  node.history.transfers(4);
+  node.history.blockReplies.set(CreateHistory.blockOf(9), () => {
+    node.history = restoredWithWithdrawal(listing);
+    return node.history.confirmedBlock(9);
+  });
+  assert.match(await failedRun(), /block 1009 does not list transaction 9/);
+  assert.deepEqual({ position: store.loadScanState().lastSeenTxId, block: store.loadScanState().chainBlock },
+    { position: before.position, block: before.block });
+  await run();
+  assert.equal(lastRunStart(), 0, "the next run notices the other history");
+  assert.deepEqual(listedIds(), [], "and applies its withdrawal");
+});
+
+test("a new block is saved only when it lists the position's transaction or the node still places it there", async () => {
+  emptyIndex();
+  node.history.transfers(3);
+  const number = CreateHistory.blockOf(2);
+  const firstHash = node.history.blockHash(1);
+  const covered = { txId: 2, number, transactionHash: String(node.history.rows[1].hash) };
+  assert.deepEqual(await blockToSave(covered, undefined, firstHash), { number, hash: node.history.blockHash(number), firstHash });
+  await assert.rejects(blockToSave({ ...covered, transactionHash: "c".repeat(64) }, undefined, firstHash), /does not list transaction 2/);
+  node.history.blockReplies.set(number, () => node.history.confirmedBlock(2, { content: undefined }));
+  assert.deepEqual(await blockToSave(covered, undefined, firstHash), { number, hash: node.history.blockHash(number), firstHash },
+    "a block that leaves the transaction out");
+  for (const row of [{ blockNumber: number + 1 }, { hash: "c".repeat(64) }, { id: 1 }]) {
+    node.history.historyReply = () => Response.json({ result: 200, response: [{ ...node.history.rows[1], ...row }] });
+    await assert.rejects(blockToSave(covered, undefined, firstHash), /does not list transaction 2/);
+  }
+  node.history.historyReply = undefined;
+  await assert.rejects(blockToSave({ ...covered, transactionHash: null }, undefined, firstHash), /no valid hash/);
+});
+
+// ── A position no checked block proves ──
+
+const dropBlock = () => {
+  const { chainBlock: _block, ...state } = store.loadScanState();
+  store.saveScanState(state);
+};
+for (const [name, forget] of [
+  ["an older schema", asSavedByAnEarlierRelease],
+  ["the current schema without a block", dropBlock],
+  ["no recorded chain", () => { dropBlock(); db.exec("DELETE FROM kv_state WHERE key = 'catalog-chain'"); }],
+  ["checks saved below the position", () => {
+    dropBlock();
+    const number = CreateHistory.blockOf(2);
+    store.saveScanState({ ...store.loadScanState(), rigCreateProgress: { throughTxId: 2, creates: {}, owed: [],
+      block: { number, hash: node.history.blockHash(number), firstHash: node.history.blockHash(1) } } });
+  }],
+] as const) {
+  test(`a restored network below an unproven position is read on from where it ends: ${name}`, async () => {
+    emptyIndex();
+    const listing = historyListing(`unproven-${name.replaceAll(" ", "-")}`);
+    node.history.create(listing);
+    node.history.transfers(40);
+    await run();
+    assert.equal(store.loadScanState().lastSeenTxId, 39);
+    node.history = newNetwork("second", "first");
+    node.history.create(listing);
+    node.history.transfers(4);
+    forget();
+    await run();
+    assert.deepEqual(listedIds(), [listing.listingId]);
+    assert.equal(lastRunStart(), 0);
+    assert.equal(store.loadScanState().lastSeenTxId, 3, "the position is what the run read, not the old one");
+    assert.equal(store.loadScanState().chainBlock?.number, CreateHistory.blockOf(3));
+    node.history.program(locator(1), historySeller.owner, "withdrawal", revocationMarker(historySeller, listing, Date.now()));
+    node.history.create(historyListing("later"));
+    node.history.transfers(60);
+    await run();
+    assert.deepEqual(listedIds(), ["later"], "the withdrawal and the new Listing are both read");
+  });
+}
+
+for (const [name, prepare] of [
+  ["an ordinary run", () => {}],
+  ["a run that reads history again", () =>
+    db.exec("UPDATE kv_state SET value_json = json_set(value_json, '$.readySchema', NULL) WHERE key = 'catalog-chain'")],
+] as const) {
+  test(`a position its block proves is kept when the scan sees less: ${name}`, async () => {
+    await indexed();
+    const block = store.loadScanState().chainBlock;
+    prepare();
+    // The node lists one transaction fewer for a moment and still has the saved block.
+    node.history.historyReply = ({ start, limit }) => Response.json({ result: 200, response: node.history.rows
+      .slice(0, start === "latest" ? 6 : Math.min(6, start)).reverse().slice(0, limit) });
+    await run();
+    assert.equal(store.loadScanState().lastSeenTxId, 5);
+    assert.deepEqual(store.loadScanState().chainBlock, block);
+    assert.deepEqual(listedIds(), ["old"]);
+  });
+}
 
 // ── The first read after an upgrade ──
 

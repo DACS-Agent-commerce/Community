@@ -44,8 +44,8 @@ const nonNegativeInt = (value: unknown, fallback: number): number => {
   const parsed = Number(value); return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 };
 
-/** The transaction a position covers last, and the block it is in. */
-export interface PositionBlock { txId: number; number: number | null; hash?: string }
+/** The transaction a position covers last and the block it is in. */
+export interface PositionBlock { txId: number; transactionHash: string | null; number: number | null; hash?: string }
 
 export interface ScannedArtifacts {
   /** listing anchor address → owner address */
@@ -59,8 +59,9 @@ export interface ScannedArtifacts {
   /** Rig Listing CREATEs the next run looks up once more (`RigCreateChecks.owed`). */
   rigCreatesOwed?: RigCreateCheck[];
   /**
-   * The newest settled transaction this scan's position covers, the block it names (null when it names none)
-   * and that block's hash when the scan read it. Undefined when the scan saw no such transaction.
+   * The newest settled transaction this scan's position covers, its hash and the block it names (each null when
+   * it gives none), and that block's hash when the scan read the block and found the transaction listed in it.
+   * Undefined when the scan saw no such transaction.
    */
   positionBlock?: PositionBlock;
   /** buyer owner + jobId (discoveredDealKey) → discovered deal (buyer-anchored bundle + owners) */
@@ -339,7 +340,7 @@ const objectValue = (value: unknown): Record<string, unknown> | null =>
     ? value as Record<string, unknown>
     : null;
 
-const parsedObject = (value: unknown): Record<string, unknown> | null => {
+export const parsedObject = (value: unknown): Record<string, unknown> | null => {
   if (typeof value !== "string") return objectValue(value);
   try { return objectValue(parseWireJson(value)); } catch { return null; }
 };
@@ -503,6 +504,16 @@ export async function scanConsensusAnchorBackfill(
 /** The node's newest transaction: its id, and its block when the node names one. */
 export interface ChainTip { id: number; blockNumber: number | null }
 
+const validHash = (value: unknown): string | null =>
+  typeof value === "string" && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : null;
+
+/** The hash and the block the node gives transaction `txId` now, or null when it does not give that transaction. */
+export async function readTransactionPlace(txId: number): Promise<{ hash: string | null; blockNumber: unknown } | null> {
+  const page = await nodeCall("getTransactions", { start: txId, limit: 1 });
+  const row = objectValue(Array.isArray(page) ? page[0] : null);
+  return row?.id === txId ? { hash: validHash(row.hash), blockNumber: row.blockNumber } : null;
+}
+
 /** Read the node's newest transaction without advancing scan state; throws when the node names none. */
 export async function readChainTip(): Promise<ChainTip> {
   const page = ((await nodeCall("getTransactions", { start: "latest", limit: 1 })) ?? []) as unknown[];
@@ -542,7 +553,7 @@ export async function scanChain(
   const rig = directoryRig();
   const rigCreateCandidates: RigCreateCheck[] = [];
   const rigListingCreates: Record<string, string> = Object.create(null);
-  const settledTransactions: Array<{ id: number; blockNumber?: unknown }> = [];
+  const settledTransactions: Array<{ id: number; blockNumber?: unknown; hash?: unknown }> = [];
   const revocationCreates = new Map<string, { listingHash: string; marker: Record<string, unknown> }>();
   let scanned = 0;
   let highestTxId = since;
@@ -594,7 +605,7 @@ export async function scanChain(
     highestTxId = Math.max(highestTxId, ...(freshIds.length ? freshIds : [highestTxId]));
     scanned += fresh.length;
     for (const tx of fresh) {
-      settledTransactions.push({ id: tx.id, blockNumber: tx.blockNumber });
+      settledTransactions.push({ id: tx.id, blockNumber: tx.blockNumber, hash: tx.hash });
       const inTx = new Set<string>(); collectNativeStorageAddresses(tx, inTx);
       for (const address of inTx) addresses.add(address);
       const transaction = objectValue(tx);
@@ -677,7 +688,10 @@ export async function scanChain(
   for (const tx of settledTransactions) {
     if (tx.id > highestTxId || tx.id <= (positionBlock?.txId ?? -1)) continue;
     const number = isTipId(tx.blockNumber) ? tx.blockNumber : null;
-    positionBlock = { txId: tx.id, number, hash: number === null ? undefined : rigBlocks.get(number)?.hash };
+    const transactionHash = validHash(tx.hash);
+    const block = number === null ? null : rigBlocks.get(number) ?? null;
+    positionBlock = { txId: tx.id, transactionHash, number,
+      hash: transactionHash && confirmedBlockIncludes(block, transactionHash) ? block?.hash : undefined };
   }
 
   const listings = new Map<string, string>();

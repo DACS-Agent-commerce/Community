@@ -6,11 +6,11 @@ import { join } from "node:path";
 import test from "node:test";
 import type { catalogNodeDeployment } from "../src/catalog/listingFinality.js";
 import type { SellerRecord } from "../src/catalog/types.js";
-import { nodeOnChain, nodeServingInTurn, onPinnedChain, pinnedNodeAnswer, quietNodeAnswer } from "./fixtures/pinned-node.js";
+import { nodeOnChain, nodeServingInTurn, onPinnedChain, pinnedNodeAnswer, quietNodeAnswer, transactionHash } from "./fixtures/pinned-node.js";
 
 const dataDirectory = mkdtempSync(join(tmpdir(), "dacs-directory-chain-reset-"));
 const originalFetch = globalThis.fetch;
-const transactions = (...ids: number[]) => ids.map((id) => ({ id, blockNumber: id }));
+const transactions = (...ids: number[]) => ids.map((id) => ({ id, blockNumber: id, hash: transactionHash(id) }));
 /** Serve a history, newest first; only its pages and blocks are expected once the deployment is injected. */
 const serveTransactions = (...ids: number[]) => {
   globalThis.fetch = async (_input, init) => {

@@ -15,7 +15,7 @@ import { chainResetRequired } from "../src/catalog/chainContinuity.js";
 import { GET as status } from "../app/api/dacs/status/route.js";
 import { CatalogStatusView, type Status } from "../src/components/CatalogStatus.js";
 import { seedScanState } from "./fixtures/chain-state.js";
-import { onPinnedChain, pinnedNodeAnswer, quietNodeAnswer } from "./fixtures/pinned-node.js";
+import { onPinnedChain, pinnedNodeAnswer, quietNodeAnswer, transactionHash } from "./fixtures/pinned-node.js";
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "../src/catalog/nodeDeployment.js";
 
 const { renderToStaticMarkup } = createRequire(import.meta.url)("react-dom/server") as {
@@ -25,7 +25,7 @@ Object.assign(globalThis, { React });
 process.env.DACS_SCAN_FINALITY_DEPTH = "2";
 const options = { nodeDeployment: onPinnedChain, crawlWellKnown: async () => ({ agents: [], errors: [] }), log: () => {} };
 const reply = (response: unknown) => Response.json({ result: 200, response });
-const five = [5, 4, 3, 2, 1].map((id) => ({ id, blockNumber: id }));
+const five = [5, 4, 3, 2, 1].map((id) => ({ id, blockNumber: id, hash: transactionHash(id) }));
 /** The pinned node with a transaction history it answers with an empty page. */
 const emptyPages = async (_input: unknown, init?: RequestInit) => pinnedNodeAnswer(init?.body) ?? reply([]);
 const EMPTY_PAGE = /the node answered an empty page of transactions from latest, before the start of the scan/;
@@ -200,7 +200,7 @@ test("a pass that observed no tip cannot corroborate a reset; a later observed l
   const run = (page: unknown[]) => {
     const mock = t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
       const start = JSON.parse(String(init?.body)).params?.[0]?.data?.start;
-      return pinnedNodeAnswer(init?.body) ?? reply(start === "latest" ? page : [{ id: 1, blockNumber: 1 }]);
+      return pinnedNodeAnswer(init?.body) ?? reply(start === "latest" ? page : five.slice(-1));
     });
     return reindexAll({ ...options, log: (line) => { logs.push(line); } }).finally(() => mock.mock.restore());
   };

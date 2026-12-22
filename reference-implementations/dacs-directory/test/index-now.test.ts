@@ -8,7 +8,7 @@ import test from "node:test";
 import { NextRequest } from "next/server";
 import { contentHash } from "@kynesyslabs/dacs/canonical";
 import { ed25519Sign, privateKeyFromSeed, publicKeyFromSeed, rawPublicKey } from "@kynesyslabs/dacs/crypto";
-import { nodeOnChain, onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
+import { nodeOnChain, onPinnedChain, quietNodeAnswer, transactionHash } from "./fixtures/pinned-node.js";
 import { refuseCatalogWrites } from "./fixtures/refuse-catalog-writes.js";
 
 // POST /api/dacs/index-now writes the public catalog, so it passes the same
@@ -73,7 +73,7 @@ globalThis.fetch = async (input, init) => {
   if (call?.message === "getTransactions" && node.tip) {
     const { start, limit } = (call as { data: { start: number | "latest"; limit: number } }).data;
     const first = start === "latest" ? node.tip : start;
-    return Response.json({ result: 200, response: Array.from({ length: Math.min(limit, first) }, (_, i) => ({ id: first - i, blockNumber: first - i })) });
+    return Response.json({ result: 200, response: Array.from({ length: Math.min(limit, first) }, (_, i) => ({ id: first - i, blockNumber: first - i, hash: transactionHash(first - i) })) });
   }
   return quietNodeAnswer(init?.body);
 };

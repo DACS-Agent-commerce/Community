@@ -1023,6 +1023,16 @@ export const loadCatalogChain = db.transaction((): CatalogChain | null => {
   saveScanState(state);
   return migrated;
 });
+/**
+ * The chain the stored list was built from: null when none is recorded for it, undefined before a first list
+ * exists. Unlike `loadCatalogChain` it writes nothing, so it may be asked before the node is admitted.
+ */
+export function storedListChain(): string | null | undefined {
+  if (loadStoredCatalog().generatedAt === 0) return undefined;
+  const { listChainUnknown, chainIdentity, withheldChainIdentity } = loadScanState();
+  if (listChainUnknown) return null;
+  return getJson<CatalogChain | null>("catalog-chain", null)?.evidenceChain ?? chainIdentity ?? withheldChainIdentity ?? null;
+}
 /** Bind/adopt evidence before provisional work; only publication can grant readiness. */
 export const invalidateCatalogChain = (evidenceChain: string): void =>
   setJson("catalog-chain", { evidenceChain, readySchema: null });
@@ -1058,7 +1068,7 @@ export const publishCatalogChain = db.transaction((catalog: Catalog, state: Scan
     const eligible = successfullyIndexedHashes === undefined ? null : JSON.stringify([...new Set(successfullyIndexedHashes)]);
     pruneCandidates.run(Date.now() - REVOCATION_CANDIDATE_RETENTION_MS, eligible, eligible);
   }
-  saveScanState({ ...state, schemaVersion: SCAN_STATE_SCHEMA_VERSION, rebuilding: undefined });
+  saveScanState({ ...state, schemaVersion: SCAN_STATE_SCHEMA_VERSION, rebuilding: undefined, listChainUnknown: undefined });
   saveCatalog(catalog);
   setJson("catalog-chain", { evidenceChain, readySchema: SCAN_STATE_SCHEMA_VERSION });
 });

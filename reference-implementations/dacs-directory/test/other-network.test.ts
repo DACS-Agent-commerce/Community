@@ -13,8 +13,8 @@ import type { SellerRecord } from "../src/catalog/types.js";
 
 process.env.DEMOS_RPC = "https://node.test";
 process.env.DACS_SCAN_FINALITY_DEPTH = "2";
-const { emptyIndex, failedRun, lastRunStart, listedIds, newNetwork, node, run, shown, shownDuringRun, standInGate, store } =
-  await import("./fixtures/indexed-network.js");
+const { asSavedByAnEarlierRelease, db, emptyIndex, failedRun, lastRunStart, listedIds, newNetwork, node, run, shown, shownDuringRun,
+  standInGate, store } = await import("./fixtures/indexed-network.js");
 const { CreateHistory, historyListing, historySeller } = await import("./fixtures/rig-create-history.js");
 const { kitSeller, locator, revocationMarker } = await import("./fixtures/kit-listing.js");
 const { listingSummarySchema } = await import("../src/catalog/contracts.js");
@@ -276,6 +276,61 @@ test("once the operator sets the new identity the old catalogue is cleared and t
   assert.ok(!stored.includes("old"), "nothing of the old network is stored any more");
   assert.equal(store.loadRegistrations().length, 1, "registrations are kept");
   assert.equal((await shown()).page, "2 txs behind chain");
+});
+
+/** The old list is still marked: it names the state, claims nothing, and its Listing is not handed out. */
+async function stillMarked(): Promise<void> {
+  assert.equal((await shown()).state, "other-network");
+  assert.deepEqual(claims(await (await NAMED["api/dacs/listings/route.ts"]()).json()), []);
+  assert.equal((await REFUSED["api/dacs/listings/[listingId]/[version]/route.ts"]()).status, 409);
+}
+const newIdentity = { ok: true, build: "fixture", chainIdentity: "e".repeat(64), warning: null } as const;
+
+test("a run refused after the operator sets the new identity leaves the old list marked until a run completes", async () => {
+  await checkedList();
+  await otherNetwork();
+  node.history.transfers(4);
+  // The node passes the first look at the gate and cannot be read at the second.
+  let looks = 0;
+  await failedRun({ nodeDeployment: async () => {
+    if (++looks > 1) throw new Error("fetch failed");
+    return newIdentity;
+  } });
+  assert.equal(looks, 2);
+  await stillMarked();
+  await run({ nodeDeployment: async () => newIdentity });
+  assert.equal((await shown()).state, "behind");
+  assert.deepEqual(listedIds(), ["other"]);
+});
+
+test("a list with no recorded chain stays marked through failed runs on the new identity", async () => {
+  await checkedList();
+  asSavedByAnEarlierRelease();
+  db.exec("DELETE FROM kv_state WHERE key = 'catalog-chain'");
+  await otherNetwork();
+  node.history.transfers(4);
+  node.history.historyReply = ({ limit }) => limit === 1 ? undefined : new Response("", { status: 503 });
+  for (const attempt of ["first", "second"]) {
+    assert.match(await failedRun({ nodeDeployment: async () => newIdentity }), /chain scan failed/, attempt);
+    await stillMarked();
+  }
+  node.history.historyReply = undefined;
+  await run({ nodeDeployment: async () => newIdentity });
+  assert.equal((await shown()).state, "behind");
+  assert.deepEqual(listedIds(), ["other"]);
+});
+
+test("before a first list exists a passed gate is recorded whatever chain an earlier run was on", async () => {
+  emptyIndex();
+  store.invalidateCatalogChain("d".repeat(64));
+  node.history.create(historyListing("old"));
+  node.history.transfers(4);
+  let looks = 0;
+  await failedRun({ nodeDeployment: () => {
+    if (++looks > 1) throw new Error("fetch failed");
+    return standInGate();
+  } });
+  assert.deepEqual(db.prepare("SELECT network FROM scan_runs").all(), [{ network: "configured" }]);
 });
 
 test("the refused run saves the state, and a new process reads it", async () => {

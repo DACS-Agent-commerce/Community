@@ -33,6 +33,7 @@ import {
   commitChainReadWindow,
   revertChainReadWindow,
   loadStoredCatalog,
+  storedListChain,
   loadDomains,
   loadFixtureSeeds,
   loadRegistrations,
@@ -99,8 +100,10 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   const omitted = { omittedSellers: 0, omittedBindings: 0, omittedDeals: 0 };
   // The newest gate answer of this run, saved with the run. A node that cannot be read gives none.
   let network: ServedNetwork | undefined;
+  // A passed gate says nothing for a list built from another chain, or from one that was never recorded.
+  const listChain = storedListChain();
   const noteAnswer = (answer: ServedCatalogChain): ServedCatalogChain => {
-    if (answer.ok) network = "configured";
+    if (answer.ok) { if (listChain === undefined || listChain === answer.chainIdentity) network = "configured"; }
     else if (answer.status === 409) network = "other";
     return answer;
   };
@@ -184,6 +187,8 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     // Persist sanitation before adoption so an interrupted replay cannot label the old map.
     state.programs = Object.create(null);
     delete state.rigCreateProgress;
+    // The run records the served chain below; until it publishes, the stored list is not known to be from it.
+    state.listChainUnknown = true;
     saveScanState(state);
     log("no chain is recorded for the cached state; replaying history from genesis");
   } else if (staleProgress) saveScanState(state);
@@ -413,8 +418,11 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       state.anchorBackfillTargetKey = unresolvedKey;
     }
     const initialCursor = state.lastSeenTxId;
-    const nextCursor = Math.max(initialCursor, scan.highestTxId);
-    if (nextCursor > state.lastSeenTxId) {
+    // The earlier position stands only when this run found its block, or a later one, unchanged. Without that the
+    // served history may end below it, and the position is what this scan covered, so nothing is skipped.
+    const proven = savedBlock !== undefined && state.chainBlock !== undefined && savedBlock.number >= state.chainBlock.number;
+    const nextCursor = proven ? Math.max(initialCursor, scan.highestTxId) : scan.highestTxId;
+    if (nextCursor !== state.lastSeenTxId) {
       state.cursorAdvancedAt = Date.now();
     }
     // Seed upgraded state once so an already-frozen cursor becomes diagnosable
@@ -605,9 +613,9 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       publishCatalogChain({ catalogVersion: "1", generatedAt, sellers: catalogSellers,
         scanProgress: { cursor: state.lastSeenTxId, tip: completedScan.observedTip,
           lag: completedScan.observedTip === null ? null : Math.max(0, completedScan.observedTip - state.lastSeenTxId),
-          // After a reset the prior catalog's time describes the old cursor, not this one. Only a
-          // reset moves the cursor back, so a published cursor past this one means a reset since,
-          // in this pass or in an earlier one that failed before it published. A re-pin empties
+          // After a reset the prior catalog's time describes the old cursor, not this one. Only a reset
+          // or an unproven earlier position moves the cursor back, so a published cursor past this one
+          // means either, in this pass or in an earlier one that failed before it published. A re-pin empties
           // the catalog, so after a failed re-pin there is no prior time to carry.
           cursorAdvancedAt: nextCursor > initialCursor || chainReset ||
             (prior.scanProgress?.cursor ?? -1) > state.lastSeenTxId
@@ -615,7 +623,8 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
             : prior.scanProgress?.cursorAdvancedAt ?? null,
           lastSuccessfulFullScanAt: completedAt, fromTx: sinceTxId } }, state, served.chainIdentity, !crawlIncomplete,
         omitted.omittedSellers > 0 ? successfullyIndexedHashes : undefined);
-      finishScanRun(runId, { ...omitted, toTx: state.lastSeenTxId, chainTip: completedScan.chainTip, txs: completedScan.txsScanned,
+      // The list saved here was built from the configured chain, whatever the one before it was built from.
+      finishScanRun(runId, { ...omitted, network: "configured", toTx: state.lastSeenTxId, chainTip: completedScan.chainTip, txs: completedScan.txsScanned,
         artifacts: completedScan.observations.length, rejected: completedScan.failures.length });
     });
     savedCursor = state.lastSeenTxId;

@@ -356,6 +356,8 @@ export interface ScanState {
   schemaVersion?: number;
   /** Saved by a network reset and dropped by the next complete run; the public list is hidden between the two. */
   rebuilding?: boolean;
+  /** Saved when a run adopts a list that has no recorded chain, and dropped by the next complete run. */
+  listChainUnknown?: boolean;
   lastSeenTxId: number;
   /** The block `lastSeenTxId` rests on, always saved with it. Every run reads that block again first. */
   chainBlock?: SavedBlock;
@@ -363,7 +365,7 @@ export interface ScanState {
   lastChainTip?: number | null;
   /** Newest transaction id and the local time (ms) the indexer first saw it as the newest. */
   tipObservation?: { id: number; since: number };
-  /** Wall-clock time when lastSeenTxId most recently increased. */
+  /** Wall-clock time when lastSeenTxId most recently changed. */
   cursorAdvancedAt?: number;
   /** Descending transaction cursor for the bounded SR-2 consensus-time backfill. */
   anchorBackfillCursor?: number;
