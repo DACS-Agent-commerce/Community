@@ -37,6 +37,7 @@ const REF_FAIL: Record<string, string> = {
   "invalid-shape": "isn't a valid record",
   "hash-mismatch": "has been ALTERED since the deal was signed",
   unresolved: "couldn't be located",
+  unsupported: "can't be checked in this older deal format",
 };
 
 export default function VerifyDeal({

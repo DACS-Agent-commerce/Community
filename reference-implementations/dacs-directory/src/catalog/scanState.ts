@@ -15,6 +15,8 @@ const dictionary = <T>(value: unknown, accept: (value: unknown) => boolean): Rec
 };
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
 const string = (value: unknown): boolean => typeof value === "string";
+const createFingerprints = (value: unknown) => dictionary<string>(value,
+  (v) => typeof v === "string" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(v));
 
 /** Demos owners appear as both 0x addresses and did:demos:agent claims. */
 export const canonicalProgramOwner = (owner: string): string => {
@@ -56,8 +58,9 @@ export function normalizeScanState(state: ScanState): NormalizedScanState {
     ...rest,
     ...(tipObservation === null ? {} : { tipObservation }),
     listings: dictionary(state.listings, string),
-    ...(state.rigListingCreates && { rigListingCreates: dictionary(state.rigListingCreates,
-      v => typeof v === "string" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(v)) }),
+    ...(state.rigListingCreates && { rigListingCreates: createFingerprints(state.rigListingCreates) }),
+    ...(state.rigCreateProgress?.creates && { rigCreateProgress: {
+      throughTxId: state.rigCreateProgress.throughTxId, creates: createFingerprints(state.rigCreateProgress.creates) } }),
     // Entries are rekeyed from their own buyer and jobId, which also migrates jobId-keyed state in place.
     deals: dictionary(Object.fromEntries(Object.values(deals)
       .map((deal) => [discoveredDealKey(deal.owners.buyer, deal.jobId), deal])), () => true),

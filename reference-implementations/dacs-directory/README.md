@@ -471,7 +471,8 @@ base64url-patched Buffer).
 - **Scan cursors are chain-bound.** A changed or missing persisted chain identity clears
   chain-derived discoveries and restarts from genesis after a successful deployment check.
 - **Scanner depth is bounded** per pass. Increase `DACS_SCAN_MAX_TXS` if a backfill or
-  unusually large interval exceeds the configured cap.
+  unusually large interval exceeds the configured cap. A rig pass also has a fixed limit on
+  CREATE block reads and continues over several passes; see the [rig guide](./deploy/rig/README.md).
 - **DACS-2 recipe governance is deployment policy.** Identity-tier derivation checks
   configured recipe version/method/availability/max-age and result signer policy.
   The new recipe snapshot resolver and required-claim matcher are standalone helpers;
@@ -508,7 +509,9 @@ base64url-patched Buffer).
   checks pass, because the shipped button supplies no finality verifier. The
   browser checks the registered copy separately, and a conflicting copy role
   fails verification. When a finality verifier is supplied, an invalid proof or
-  a verifier for a different rig fails verification.
+  a verifier for a different rig fails verification. A rig deal in the older format gets
+  this far only if its Listing has no seller address or an `https` one. For a private `http`
+  seller address, Verify Deal and the indexer refuse the older format and say so.
   Node observations, saved verdicts, signatures alone
   and injected candidate timestamps cannot enable credit. Tests use a separate signed
   fixture finality profile; that profile does not authenticate Demos consensus.
