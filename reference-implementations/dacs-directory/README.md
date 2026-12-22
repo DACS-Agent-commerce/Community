@@ -503,7 +503,7 @@ base64url-patched Buffer).
   finalized receipt evidence, including network/profile, transaction, writer and nonce.
   Its network reads must bound bytes before decoding and honor the supplied deadline.
   This app ships without a Demos consensus authenticator, so its default indexer
-  withholds committed credit. For a completed current-profile rig deal, Verify Deal
+  withholds committed credit. For a completed rig deal, Verify Deal
   shows “Commitment not verified here” after the signature, reference and Listing
   checks pass. The browser checks the registered copy separately. A conflicting
   copy role, invalid proof or verifier for a different rig fails verification.

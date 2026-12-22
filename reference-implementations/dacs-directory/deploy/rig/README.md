@@ -6,7 +6,7 @@
 
 Use the Node release in `.nvmrc` and run the commands below from `reference-implementations/dacs-directory`. Use the same signed profile file as the seller and buyer. Generate it with the rig SDK's `scripts/rig/make-profile.mjs` as described in its `docs/rig-mode.md`. Preserve its canonical bytes and protect the file from replacement.
 
-Obtain the trusted profile SHA-256 separately from the operator. Supply those 64 lowercase hex digits in the process environment for the build, startup and all rig commands. The example reads a separately provisioned, operator-controlled file containing only the digest. Never derive the pin from the profile being deployed or rely on Next's `.env` files to set it.
+Obtain the trusted profile SHA-256 and the operator public key (`DACS_RIG_OPERATOR_PUBLIC_KEY`) separately from the operator, outside the profile file. Supply those 64 lowercase hex digits and the operator public key in the process environment for the build, startup and all rig commands. The example reads separately provisioned, operator-controlled files containing only the digest and the public key. Never derive either value from the profile being deployed or rely on Next's `.env` files to set them.
 
 Use a Directory origin listed in the signed profile’s `directoryOrigins` and set `PORT` to its port. Set the paths for this host. The example uses a sibling SDK checkout and a dedicated data directory per profile.
 
@@ -15,6 +15,7 @@ export DACS_DIRECTORY_NETWORK=rig
 export DACS_DIRECTORY_SDK_PATH="$(cd ../../../sdk-rig && pwd -P)"
 export DACS_DIRECTORY_RIG_PROFILE="$HOME/dacs-rig/profile.json"
 export DACS_DIRECTORY_RIG_PROFILE_SHA256="$(cat /etc/dacs/rig-profile.sha256)"
+export DACS_RIG_OPERATOR_PUBLIC_KEY="$(cat /etc/dacs/rig-operator.pub)"
 export DACS_DIRECTORY_DATA="$HOME/dacs-rig/directory-$DACS_DIRECTORY_RIG_PROFILE_SHA256"
 export DACS_DIRECTORY_HOST=127.0.0.1 PORT=8788
 export NEXT_PUBLIC_DIRECTORY_URL="http://127.0.0.1:$PORT"

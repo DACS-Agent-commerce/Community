@@ -44,9 +44,7 @@ function readRig() {
 
 let cached: ReturnType<typeof readRig> | undefined;
 export function directoryRig() {
-  const network = process.env.DACS_DIRECTORY_NETWORK ?? "testnet";
-  if (network === "testnet") return null;
-  if (network !== "rig") throw new Error("DACS_DIRECTORY_NETWORK must be testnet or rig");
+  if (process.env.DACS_DIRECTORY_NETWORK !== "rig") return null;
   return cached ??= readRig();
 }
 

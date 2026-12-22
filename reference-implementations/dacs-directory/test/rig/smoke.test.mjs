@@ -94,6 +94,7 @@ test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" 
     await refused({ ...env, DACS_DIRECTORY_HOST: host }, /DACS_DIRECTORY_HOST/);
   }
   await refused({ ...env, DEMOS_CHAIN_IDENTITY: "f".repeat(64) }, /disagrees/);
+  await refused({ ...env, DACS_DIRECTORY_NETWORK: "Rig" }, /requires DACS_DIRECTORY_NETWORK=rig/);
   await refused({ ...env, DACS_DIRECTORY_NETWORK: "testnet" }, /network or rig profile mismatch/,
     ["--import", "tsx", "--input-type=module", "-e", 'import "./src/catalog/store.ts"']);
   await refused({ ...env, DACS_DIRECTORY_NETWORK: "testnet", DEMOS_RPC: "https://rpc.example.org",

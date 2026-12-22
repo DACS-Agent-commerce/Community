@@ -23,3 +23,28 @@ test("Next ignores a rig selector from .env.local in both build config and runti
   `;
   execFileSync(process.execPath, ["-e", script, dir], { env, stdio: "pipe" });
 });
+
+test("Next rejects DACS_DIRECTORY_NETWORK labels other than testnet or rig", t => {
+  const dir = mkdtempSync(join(tmpdir(), "directory-next-env-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(resolve("next.config.mjs"), join(dir, "next.config.mjs"));
+  const script = `
+    (async () => {
+      const loadConfig = require("next/dist/server/config").default;
+      try {
+        await loadConfig("phase-production-build", process.argv[1], { silent: true });
+        process.exit(2);
+      } catch (error) {
+        if (!/DACS_DIRECTORY_NETWORK must be testnet or rig/.test(String(error?.message))) {
+          console.error(error);
+          process.exit(3);
+        }
+      }
+    })();
+  `;
+  for (const label of ["mainnet", "Rig", "rig ", ""]) {
+    const env = { ...process.env, NODE_ENV: "production", DACS_DIRECTORY_NETWORK: label };
+    delete env.__NEXT_PROCESSED_ENV;
+    execFileSync(process.execPath, ["-e", script, dir], { env, stdio: "pipe" });
+  }
+});

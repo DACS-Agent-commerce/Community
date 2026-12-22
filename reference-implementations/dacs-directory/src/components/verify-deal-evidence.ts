@@ -94,6 +94,9 @@ export async function verifyDealEvidence(bundleRef: string, buyerOwner: string, 
   });
   const signaturesOk = hasRequiredBundleSignatures(verification, rawBundle);
   const refsOk = signaturesOk && await refsPassStrictPolicy(verification, resolvedArtifacts);
+  if (pin && refsOk && verification.bundle?.agreementRef) {
+    return { verification: { ...verification, ok: false, commitment: "unverified" }, signaturesOk, refsOk: false };
+  }
   return { verification, signaturesOk, refsOk };
 }
 
