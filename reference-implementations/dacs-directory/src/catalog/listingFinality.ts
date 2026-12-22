@@ -232,6 +232,80 @@ export type ListingAnchorInclusionResult =
   | { status: "included"; authenticated: false; observation: ListingAnchorNodeObservation };
 
 /**
+ * Validated confirmed-block summary produced by `parseConfirmedBlock`.
+ * Carries only unauthenticated node-reported fields that passed shape checks.
+ */
+export interface ConfirmedBlock {
+  number: number;
+  hash: string;
+  timestamp: number;
+  validationData: unknown;
+  transactionHashes: ReadonlySet<string>;
+}
+
+/**
+ * Validate a node-reported block against the confirmed-block checks used for
+ * listing inclusion: confirmed status, matching block number, 64-hex hash,
+ * non-negative integer timestamp, ordered transaction list, and validator
+ * signature shape. Returns null on any mismatch; does not throw.
+ */
+export function parseConfirmedBlock(rawBlock: unknown, blockNumber: number): ConfirmedBlock | null {
+  if (!Number.isSafeInteger(blockNumber) || blockNumber < 0) return null;
+  const block = record(rawBlock);
+  const blockContent = parsedRecord(block?.content);
+  const orderedTransactions = Array.isArray(blockContent?.ordered_transactions)
+    ? blockContent.ordered_transactions
+    : null;
+  const rawTimestamp = blockContent?.timestamp;
+  const blockTimestamp = Number.isSafeInteger(rawTimestamp) && Number(rawTimestamp) >= 0
+    ? Number(rawTimestamp) < 100_000_000_000 ? Number(rawTimestamp) * 1_000 : Number(rawTimestamp)
+    : NaN;
+  if (
+    !block || block.status !== "confirmed" || block.number !== blockNumber ||
+    typeof block.hash !== "string" || !/^[0-9a-f]{64}$/.test(block.hash) ||
+    !Number.isSafeInteger(blockTimestamp) || !orderedTransactions ||
+    !validatorSignatureShape(block.validation_data)
+  ) {
+    return null;
+  }
+  const transactionHashes = new Set<string>();
+  for (const entry of orderedTransactions) {
+    if (typeof entry === "string") transactionHashes.add(entry);
+  }
+  return {
+    number: blockNumber,
+    hash: block.hash,
+    timestamp: blockTimestamp,
+    validationData: block.validation_data,
+    transactionHashes,
+  };
+}
+
+/**
+ * Check whether an already-validated confirmed block lists `transactionHash`
+ * in its ordered transactions. Returns false for null blocks or malformed hashes;
+ * does not throw.
+ */
+export function confirmedBlockIncludes(block: ConfirmedBlock | null, transactionHash: string): boolean {
+  const txRef = typeof transactionHash === "string" ? transactionHash.toLowerCase() : "";
+  return Boolean(block && /^[0-9a-f]{64}$/.test(txRef) && block.transactionHashes.has(txRef));
+}
+
+/**
+ * Validate a node-reported block and verify that it includes `transactionHash`
+ * at `blockNumber`. Returns the validated block when confirmed and included,
+ * otherwise null; does not throw.
+ */
+export function confirmedBlockInclusion(
+  rawBlock: unknown,
+  blockNumber: number,
+  transactionHash: string,
+): ConfirmedBlock | null {
+  const confirmed = parseConfirmedBlock(rawBlock, blockNumber);
+  return confirmedBlockIncludes(confirmed, transactionHash) ? confirmed : null;
+}
+
+/**
  * Observe a listing write through the canonical transaction, the block the
  * configured node reports as confirmed, and exact native readback. Read
  * visibility alone never returns `included`, and the result is an
@@ -264,21 +338,14 @@ export async function observeListingAnchorInclusion(input: {
     if (!/^[0-9a-f]{64}$/.test(txRef) || !Number.isSafeInteger(blockNumber) || blockNumber < 0 || !txContent) {
       return { status: "rejected", reason: "canonical transaction is malformed" };
     }
-    const block = record(await nodeCall("getBlockByNumber", { blockNumber }));
-    const blockContent = parsedRecord(block?.content);
-    const orderedTransactions = Array.isArray(blockContent?.ordered_transactions)
-      ? blockContent.ordered_transactions
-      : [];
-    const rawTimestamp = blockContent?.timestamp;
-    const blockTimestamp = Number.isSafeInteger(rawTimestamp) && Number(rawTimestamp) >= 0
-      ? Number(rawTimestamp) < 100_000_000_000 ? Number(rawTimestamp) * 1_000 : Number(rawTimestamp)
-      : NaN;
-    if (
-      !block || block.status !== "confirmed" || block.number !== blockNumber ||
-      typeof block.hash !== "string" || !/^[0-9a-f]{64}$/.test(block.hash) ||
-      !Number.isSafeInteger(blockTimestamp) || !orderedTransactions.includes(txRef) ||
-      !validatorSignatureShape(block.validation_data)
-    ) return { status: "pending", reason: "canonical block is not confirmed by the configured node" };
+    const confirmed = confirmedBlockInclusion(
+      await nodeCall("getBlockByNumber", { blockNumber }),
+      blockNumber,
+      txRef,
+    );
+    if (!confirmed) {
+      return { status: "pending", reason: "canonical block is not confirmed by the configured node" };
+    }
 
     // Only the pinned deployment's report is passed on.
     const deployment = await pinnedNodeDeployment();
@@ -308,10 +375,10 @@ export async function observeListingAnchorInclusion(input: {
         writer: input.sellerClaim,
         transactionRef: txRef,
         signedTransactionHash: demosSignedTransactionProofHash(tx),
-        blockNumber,
-        blockHash: block.hash,
-        blockTimestamp,
-        validationDataHash: sha256Hex(canonicalize(block.validation_data)),
+        blockNumber: confirmed.number,
+        blockHash: confirmed.hash,
+        blockTimestamp: confirmed.timestamp,
+        validationDataHash: sha256Hex(canonicalize(confirmed.validationData)),
         nativeRead: {
           owner,
           programName: input.programName,

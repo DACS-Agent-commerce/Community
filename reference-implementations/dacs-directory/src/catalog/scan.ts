@@ -1,5 +1,6 @@
 import { listingCreateProof } from "./rigListingCreate.js";
 import { directoryRig, demosRpc } from "./rig.js";
+import { confirmedBlockIncludes, parseConfirmedBlock, type ConfirmedBlock as FinalityConfirmedBlock } from "./listingFinality.js";
 /**
  * Chain scanner — PASSIVE discovery. Walks the node's transaction history,
  * spots storage-program writes, and classifies anchored DACS artifacts by
@@ -36,6 +37,9 @@ import { deriveStorageAddress } from "./chain.js";
 import { finalityRule, isTipId, observeTip, settledTip, type TipObservation } from "./scanFinality.js";
 
 const RPC = demosRpc();
+/** Maximum distinct blocks read per scan pass to verify rig Listing CREATE inclusion. */
+export const MAX_RIG_CREATE_BLOCK_READS = 256;
+const RIG_CREATE_BLOCK_TIMEOUT_MS = 15_000;
 const nonNegativeInt = (value: unknown, fallback: number): number => {
   const parsed = Number(value); return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 };
@@ -286,6 +290,36 @@ interface StorageWriteCandidate {
   transactionHash: string;
 }
 
+/** Bounded RPC block read for rig Listing CREATE inclusion checks. */
+async function readRigCreateBlock(blockNumber: number): Promise<unknown> {
+  const res = await fetch(RPC + "/", {
+    redirect: "error",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    cache: "no-store",
+    signal: AbortSignal.timeout(RIG_CREATE_BLOCK_TIMEOUT_MS),
+    body: JSON.stringify({
+      method: "nodeCall",
+      params: [{ type: "nodeCall", message: "getBlockByNumber", sender: null, receiver: null, timestamp: null, data: { blockNumber }, extra: "" }],
+    }),
+  });
+  if (!res.ok) throw new Error(`getBlockByNumber transport failed with HTTP ${res.status}`);
+  const json = await storageResponseJson(res) as { result?: number; response?: unknown } | null;
+  if (json?.result !== 200) throw new Error(`nodeCall getBlockByNumber → ${String(json?.result)}`);
+  if (json.response === null || json.response === undefined) {
+    throw new Error(`getBlockByNumber returned no block for ${blockNumber}`);
+  }
+  return json.response;
+}
+
+interface RigCreateCandidate {
+  txId: number;
+  locator: string;
+  blockNumber: number;
+  transactionHash: string;
+  proof: string;
+}
+
 interface ConsensusAnchorObservation {
   locator: string;
   contentHash: string;
@@ -494,6 +528,7 @@ export async function scanChain(
   for (const locator of opts.retryLocators ?? []) if (/^stor-[0-9a-f]{40}$/.test(locator)) addresses.add(locator);
   const writeCandidates: StorageWriteCandidate[] = [];
   const rig = directoryRig();
+  const rigCreateCandidates: RigCreateCandidate[] = [];
   const rigListingCreates: Record<string, string> = Object.create(null);
   const revocationCreates = new Map<string, { listingHash: string; marker: Record<string, unknown> }>();
   let scanned = 0;
@@ -554,7 +589,15 @@ export async function scanChain(
         writeCandidates.push(candidate);
         if (rig && envelope) {
           const proof = listingCreateProof(rig, candidate.locator, envelope);
-          if (proof) rigListingCreates[candidate.locator] = proof;
+          if (proof) {
+            rigCreateCandidates.push({
+              txId: tx.id,
+              locator: candidate.locator,
+              blockNumber: candidate.blockNumber,
+              transactionHash: candidate.transactionHash,
+              proof,
+            });
+          }
         }
       }
       const unread = unreadRevocationCreate(tx, envelope);
@@ -566,6 +609,38 @@ export async function scanChain(
       break;
     }
     cursor = lowest - 1;
+  }
+
+  if (rig && !scanError && rigCreateCandidates.length > 0) {
+    // Verify oldest CREATEs first so any block-read failure or per-pass limit
+    // holds the scan cursor strictly before the first unchecked CREATE.
+    rigCreateCandidates.sort((left, right) => left.txId - right.txId);
+    const rigBlocks = new Map<number, FinalityConfirmedBlock | null>();
+    for (const entry of rigCreateCandidates) {
+      if (!rigBlocks.has(entry.blockNumber)) {
+        if (rigBlocks.size >= MAX_RIG_CREATE_BLOCK_READS) {
+          complete = false;
+          scanError = `rig listing CREATE block verification exceeded ${MAX_RIG_CREATE_BLOCK_READS} block reads`;
+          highestTxId = Math.max(since, Math.min(highestTxId, entry.txId - 1));
+          break;
+        }
+        try {
+          const rawBlock = await readRigCreateBlock(entry.blockNumber);
+          rigBlocks.set(entry.blockNumber, parseConfirmedBlock(rawBlock, entry.blockNumber));
+        } catch (error) {
+          complete = false;
+          scanError = `rig listing CREATE block ${entry.blockNumber} could not be read: ${
+            error instanceof Error ? error.message : String(error)
+          }`;
+          highestTxId = Math.max(since, Math.min(highestTxId, entry.txId - 1));
+          break;
+        }
+      }
+      if (confirmedBlockIncludes(rigBlocks.get(entry.blockNumber) ?? null, entry.transactionHash)) {
+        // The oldest included CREATE for an address wins, as in the newest-first walk.
+        rigListingCreates[entry.locator] ??= entry.proof;
+      }
+    }
   }
 
   const listings = new Map<string, string>();
