@@ -7,7 +7,7 @@ import type { BundleVerification } from "@kynesyslabs/dacs";
 
 import { bundleSignerPolicy, demosSigningIdentity } from "./bundleSignerPolicy.js";
 import { exactListingTuple } from "./commitmentContext.js";
-import { storedListingHash, verifyReferencedListing, type ListingReference } from "./listingVerification.js";
+import { listingSellerEndpoint, storedListingHash, verifyReferencedListing, type ListingReference } from "./listingVerification.js";
 import {
   resolvePrimaryClaimKey,
   resolveDemosPrimaryClaimKey,
@@ -171,6 +171,36 @@ function expectedArtifacts(verification: BundleVerification): ExpectedArtifact[]
   }
   return expected;
 }
+
+/** Why both readers refuse an older-format deal that `olderFormatCannotCheck` matches. */
+export const OLDER_FORMAT_HTTP_SELLER =
+  "This older deal format can't be checked for a Listing with a private http seller address.";
+
+/**
+ * True when an older-format `bundle` pins `listing`, the Listing passes every check, and its seller address
+ * is http. Only a signed rig profile approves such an address, and the SDK reader of this format would call
+ * the Listing malformed. Any other fault gives false, so that reader reports it.
+ */
+export async function olderFormatCannotCheck(
+  listing: ListingReference,
+  bundle: Record<string, unknown> | null,
+  artifacts: ResolvedArtifact[],
+): Promise<boolean> {
+  const seller = listing.raw.seller as { publicEndpoint?: unknown } | null | undefined;
+  if (!listingSellerEndpoint(seller?.publicEndpoint)?.startsWith("http:")) return false;
+  const agreement = artifacts.find((artifact) => artifact.kind === "dacs-3-agreement")?.raw;
+  const verified = agreement?.dacsSdkListingPin === undefined ? null : await verifyReferencedListing(listing);
+  if (!verified || !bundle) return false;
+  const pin = { ...bundle.listingRef as Record<string, unknown> };
+  const parties = bundle.parties as Array<{ role: string; primaryClaim: string }>;
+  return pin.contentHash === verified.contentHash && exactListingTuple(pin, listing.raw) &&
+    parties.some((party) => party.role === "seller" &&
+      demosSigningIdentity(party.primaryClaim) === demosSigningIdentity(verified.sellerClaim));
+}
+
+/** Whether every reference other than the Listing passed. */
+export const otherRefsOk = (refs: BundleVerification["refs"]): boolean =>
+  refs.every((ref) => ref.kind === "dacs-1-listing" || ref.verdict === "ok");
 
 /**
  * Signature validation layered on top of the SDK's shape/hash ref checks.

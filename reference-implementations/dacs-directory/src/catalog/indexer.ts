@@ -95,6 +95,9 @@ import {
   bundleMatchesRegisteredDeal,
   dedupeVerifiedDeals,
   hasRequiredBundleSignatures,
+  OLDER_FORMAT_HTTP_SELLER,
+  olderFormatCannotCheck,
+  otherRefsOk,
   refsPassStrictPolicy,
   verifiedListingTerms,
   type ResolvedArtifact,
@@ -162,7 +165,7 @@ export function listingBindingRejection(
 export interface BundleRefusal {
   jobId: string;
   role: BundleBinding["role"];
-  /** The bound copy's storage locator (the binding's native address). */
+  /** The copy's storage locator (for a current bundle, the binding's native address). */
   locator: string;
   reason: string;
 }
@@ -194,7 +197,8 @@ export function bundleSideRefusal(graph: EvidenceGraph, binding: BundleBinding):
  * authenticator for finalized commitments; omitting it withholds committed credit.
  * `replayingHistory` is true while the scan state is rebuilt from genesis (after a chain reset or before
  * a complete pass on this chain): the prior catalog is then not evidence, so no Listing is kept for an unread anchor.
- * `onBundleRefused` hears each bound current bundle copy refused for a deal, with the reason (#354).
+ * `onBundleRefused` hears each bound current bundle copy refused for a deal, with the reason (#354), and each
+ * older-format copy refused only because its Listing names a private http seller address.
  */
 export async function indexRegistration(
   reg: Registration,
@@ -661,6 +665,7 @@ export async function indexRegistration(
     const verifyCopy = async (ref: string, expectedRole: "buyer" | "seller") => {
       const resolvedArtifacts: ResolvedArtifact[] = [];
       let rawBundle: Record<string, unknown> | null = null;
+      let listingUnsupported = false;
       const verification = await verifyLegacyBundle(ref, {
         readArtifact: async (r) => {
           if (r === ref) {
@@ -669,7 +674,10 @@ export async function indexRegistration(
           }
           const anchor = await readAnchorRecord(r);
           if (!anchor) return null;
-          resolvedArtifacts.push({ kind: "dacs-1-listing", ...listingEvidence(anchor, r, scanState.rigListingCreates) });
+          const evidence = listingEvidence(anchor, r, scanState.rigListingCreates);
+          listingUnsupported = await olderFormatCannotCheck(evidence, rawBundle, resolvedArtifacts);
+          if (listingUnsupported) return null;
+          resolvedArtifacts.push({ kind: "dacs-1-listing", ...evidence });
           return anchor.data;
         },
         resolveRef: async (kind, jobId) => {
@@ -699,6 +707,9 @@ export async function indexRegistration(
       ) : false;
       const bindingOk = bundleMatchesRegisteredDeal(bundle, deal, reg.primaryClaim);
       const authenticated = Boolean(verification) && legacyCopyCanVerifyRefs(signaturesOk, bindingOk, bundle?.anchoredByRole, expectedRole);
+      if (listingUnsupported && verification && authenticated && otherRefsOk(verification.refs)) {
+        onBundleRefused?.({ jobId: deal.jobId, role: expectedRole, locator: ref, reason: OLDER_FORMAT_HTTP_SELLER });
+      }
       let refsOk = verification && authenticated ? await refsPassStrictPolicy(verification, resolvedArtifacts) : false;
       let listed: ListingEvidence | null = null;
       if (refsOk && bundle) {

@@ -1,7 +1,7 @@
 import { ed25519Verify, publicKeyFromRaw } from "@kynesyslabs/dacs/crypto";
 import { verifyBundleCore, type BundleVerification } from "../../vendor/dacs-sdk/dist/agent/verifyBundleCore.js";
-import { bundleMatchesRegisteredAnchor, hasRequiredBundleSignatures, registeredAnchorRole,
-  refsPassStrictPolicy, type ResolvedArtifact } from "../catalog/bundlePolicy.js";
+import { bundleMatchesRegisteredAnchor, hasRequiredBundleSignatures, OLDER_FORMAT_HTTP_SELLER, olderFormatCannotCheck,
+  otherRefsOk, registeredAnchorRole, refsPassStrictPolicy, type ResolvedArtifact } from "../catalog/bundlePolicy.js";
 import { usesCurrentBundleProfile } from "../catalog/bundleProfile.js";
 import type { CommitmentVerifier } from "../catalog/commitmentFinality.js";
 import { buildCurrentEvidenceGraph } from "../catalog/evidenceGraph.js";
@@ -20,7 +20,11 @@ const anchorName: Record<string, (jobId: string) => string> = {
   "dacs-2-verifyresult": legacySessionAnchorName.vet,
 };
 
-export type BrowserVerification = Pick<BundleVerification, "ok" | "reason" | "signatures" | "refs"> & {
+type SdkRef = BundleVerification["refs"][number];
+
+export type BrowserVerification = Pick<BundleVerification, "ok" | "reason" | "signatures"> & {
+  /** `unsupported`: this browser does not check the artifact in the bundle's format. */
+  refs: (Omit<SdkRef, "verdict"> & { verdict: SdkRef["verdict"] | "unsupported" })[];
   bundle?: { jobId: string; anchoredByRole?: unknown; parties: { role: string; primaryClaim: string }[] };
   commitment?: "verified" | "unverified";
 };
@@ -73,12 +77,16 @@ export async function verifyDealEvidence(bundleRef: string, buyerOwner: string, 
   }
 
   const resolvedArtifacts: ResolvedArtifact[] = [];
+  let listingUnsupported = false;
   const verification = await verifyBundleCore(bundleRef, {
     readArtifact: async (ref) => {
       if (ref === bundleRef) return rawBundle;
       const listing = await fetchDealListing({ ref });
-      if (listing) resolvedArtifacts.push({ kind: "dacs-1-listing", ...listing });
-      return listing?.raw ?? null;
+      if (!listing) return null;
+      listingUnsupported = await olderFormatCannotCheck(listing, rawBundle, resolvedArtifacts);
+      if (listingUnsupported) return null;
+      resolvedArtifacts.push({ kind: "dacs-1-listing", ...listing });
+      return listing.raw;
     },
     resolveRef: async (kind, jobId) => {
       const name = anchorName[kind]?.(jobId);
@@ -93,6 +101,12 @@ export async function verifyDealEvidence(bundleRef: string, buyerOwner: string, 
     verify: async (b, s, p) => ed25519Verify(b, s, publicKeyFromRaw(p)),
   });
   const signaturesOk = hasRequiredBundleSignatures(verification, rawBundle);
+  if (listingUnsupported) {
+    const refs = verification.refs.map((ref) =>
+      ref.kind === "dacs-1-listing" ? { ...ref, verdict: "unsupported" as const } : ref);
+    const reason = otherRefsOk(verification.refs) ? OLDER_FORMAT_HTTP_SELLER : verification.reason;
+    return { verification: { ...verification, refs, reason }, signaturesOk, refsOk: false };
+  }
   const refsOk = signaturesOk && await refsPassStrictPolicy(verification, resolvedArtifacts);
   if (pin && refsOk && verification.bundle?.agreementRef) {
     return { verification: { ...verification, ok: false, commitment: "unverified" }, signaturesOk, refsOk: false };
@@ -133,7 +147,10 @@ export async function verifyDeal(bundleRef: string, buyerOwner: string, expected
   if (!expectedPartiesMatch) return fail("bundle parties do not match the expected buyer/seller");
   if (!signaturesOk) return fail("required buyer/seller signatures are missing or invalid");
   const unchecked = verification.commitment === "unverified";
-  if (!refsOk && !unchecked) return fail("one or more referenced artifact signatures are missing or invalid");
+  if (!refsOk && !unchecked) {
+    return fail(verification.reason === OLDER_FORMAT_HTTP_SELLER ? OLDER_FORMAT_HTTP_SELLER
+      : "one or more referenced artifact signatures are missing or invalid");
+  }
   if (anchorBindingAvailable && !anchorRoleMatches) {
     return fail("bundle anchoredByRole does not match its registered buyer/seller address");
   }

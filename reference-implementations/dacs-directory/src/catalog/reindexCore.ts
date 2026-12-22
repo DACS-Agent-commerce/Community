@@ -153,12 +153,21 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       `tip ${observedChainTip} is more than ${resetThreshold} txs behind`} cursor ${previousCursor}; ` +
       "cleared chain-derived cache and restarting from genesis");
   } else if (!control) {
-    // Legacy withdrawals stay retained, but unproven name bindings cannot seed this chain.
+    // Legacy withdrawals stay retained, but unproven name bindings and CREATE checks cannot seed this chain.
     // Persist sanitation before adoption so an interrupted replay cannot label the old map.
     state.programs = Object.create(null);
+    delete state.rigCreateProgress;
     saveScanState(state);
     log("no chain is recorded for the cached state; replaying history from genesis");
   }
+  // The last complete pass checked every rig CREATE up to its cursor. A replay keeps the checks saved since,
+  // unless they are above the node's tip and so belong to a history it no longer serves.
+  const savedChecks = state.rigCreateProgress;
+  const checkedRigCreates = !needsHistoryReplay
+    ? { throughTxId: state.lastSeenTxId, creates: state.rigListingCreates }
+    : savedChecks && savedChecks.throughTxId <= (observedChainTip ?? Infinity)
+      ? { throughTxId: savedChecks.throughTxId, creates: savedChecks.creates ?? state.rigListingCreates }
+      : undefined;
   if (needsHistoryReplay) state.bundleBindingOverflow = [];
   const configuredMax = Number(process.env.DACS_SCAN_MAX_TXS ?? 100000);
   const maxTxs = Number.isSafeInteger(configuredMax) && configuredMax > 0 ? configuredMax : 100000;
@@ -241,22 +250,29 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       state.verifiedRevocations[listing.contentHash] = verified;
     }
     scan = await scanChain(null, { maxTxs, sinceTxId, retryLocators: loadRetryableArtifacts(), tipObservation: state.tipObservation,
-      knownPrograms: new Map(Object.entries(state.programs)) });
+      knownPrograms: new Map(Object.entries(state.programs)), checkedRigCreates });
+    const rigListingCreates: Record<string, string> | undefined = scan.rigListingCreates &&
+      Object.assign(Object.create(null), needsHistoryReplay ? undefined : state.rigListingCreates, scan.rigListingCreates);
     if (!scan.complete) {
-      throw new Error(
-        scan.scanError ? `chain scan failed before reaching its cursor: ${scan.scanError}` :
-        `chain scan hit DACS_SCAN_MAX_TXS=${maxTxs} before reaching its cursor; increase the limit so the catalog cannot skip history`,
-      );
+      const reason = scan.scanError ? `chain scan failed before reaching its cursor: ${scan.scanError}` :
+        `chain scan hit DACS_SCAN_MAX_TXS=${maxTxs} before reaching its cursor; increase the limit so the catalog cannot skip history`;
+      if (scan.rigCreatesCheckedThrough === undefined) throw new Error(reason);
+      const partialChainChange = await chainChange();
+      if (partialChainChange) throw new Error(`catalog not updated: ${partialChainChange}`);
+      // Nothing is published: the next run walks history again and only skips the blocks read so far.
+      // The window's writes are undone first, so that undoing them cannot undo this save.
+      revertChainReadWindow();
+      saveScanState({ ...loadScanState(),
+        rigCreateProgress: { throughTxId: scan.rigCreatesCheckedThrough, creates: rigListingCreates } });
+      throw new Error(`${reason}; the index is still catching up. Listing CREATEs are checked up to transaction ` +
+        `${scan.rigCreatesCheckedThrough} and the next run continues from there`);
     }
     const scanChainChange = await chainChange();
     if (scanChainChange) throw new Error(`catalog not updated: ${scanChainChange}`);
     // Before v9, cached deals could carry stale attribution, so they are rebuilt; later
     // entries are kept and the replay adds or refreshes each owner's entry.
     if (needsHistoryReplay && (state.schemaVersion ?? 0) < 9) state.deals = Object.create(null);
-    if (scan.rigListingCreates) {
-      state.rigListingCreates = Object.assign(Object.create(null),
-        needsHistoryReplay ? undefined : state.rigListingCreates, scan.rigListingCreates);
-    }
+    if (rigListingCreates) state.rigListingCreates = rigListingCreates;
     for (const [addr, owner] of scan.listings) state.listings[addr] = owner;
     for (const [key, deal] of scan.deals) {
       // Seller copies are matched within one scan window; keep the stored one when this window has none.
@@ -378,6 +394,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     // after the configured interval instead of remaining "unknown" forever.
     else state.cursorAdvancedAt ??= Date.now();
     state.lastSeenTxId = nextCursor;
+    if (rigListingCreates) state.rigCreateProgress = { throughTxId: nextCursor };
     // This scan's observation, not a carried prior tip or the numeric resume cursor.
     state.lastChainTip = scan.chainTip;
     if (scan.tipObservation) state.tipObservation = scan.tipObservation;

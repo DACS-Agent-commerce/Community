@@ -79,6 +79,8 @@ export async function GET(req: NextRequest) {
       ? chainResetRequired(scan, chainLatestTx, resetThreshold)
       : null,
     ...cursorProgress,
+    // Rig only: CREATE checks saved by runs that stopped before the tip. They published nothing.
+    ...(scan.rigCreateProgress?.creates && { catchingUp: { checkedThroughTx: scan.rigCreateProgress.throughTxId } }),
     indexer: indexerDiagnostics({
       deadLetterLimit: diagnosticsQuery.deadLetterLimit,
       deadLetterLocator: diagnosticsQuery.deadLetterLocator,

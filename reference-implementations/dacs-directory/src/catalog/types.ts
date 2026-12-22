@@ -365,6 +365,12 @@ export interface ScanState {
   listings: Record<string, string>;
   /** Settled rig Listing CREATE fingerprints by native locator. */
   rigListingCreates?: Record<string, string>;
+  /**
+   * Every rig Listing CREATE up to `throughTxId` had its block read, so a replay does not read it again.
+   * `creates` holds the fingerprints found by runs that stopped before the tip; without it they are
+   * the published `rigListingCreates`. The catalog is never built from `creates`.
+   */
+  rigCreateProgress?: { throughTxId: number; creates?: Record<string, string> };
   /** buyer owner + jobId (discoveredDealKey) → discovered deal */
   deals: Record<string, RegisteredDeal>;
 }
