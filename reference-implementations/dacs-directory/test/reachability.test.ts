@@ -84,6 +84,24 @@ test("refresh is bounded, round-robin, and replaces stale claims with catalog ob
   assert.equal(current[2].listings[0].reachabilityHint, undefined);
 });
 
+test("testnet refresh skips HTTP rig origins and keeps public HTTPS probes", async () => {
+  const privateSeller = seller("a");
+  const origin = "http://127.0.0.1:8787";
+  privateSeller.listings[0].publicEndpoint = origin;
+  const publicSeller = seller("b");
+  const probed: string[] = [];
+  await refreshReachabilityHints([privateSeller, publicSeller], [], {
+    probe: async surface => {
+      probed.push(surface);
+      return { status: "reachable", checkedAt: now, surface };
+    },
+  });
+  assert.deepEqual(probed, ["https://b.example/agent"]);
+  assert.equal(privateSeller.listings[0].reachabilityHint, undefined);
+  assert.equal(publicSeller.listings[0].reachabilityHint?.status, "reachable");
+  assert.equal((await probeReachabilitySurface(origin)).status, "unknown");
+});
+
 test("blocked private targets are never contacted and remain unknown", async () => {
   const ipv4 = await probeReachabilitySurface("https://127.0.0.1/metadata");
   const ipv6 = await probeReachabilitySurface("https://[::1]/metadata");

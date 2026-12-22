@@ -1,3 +1,4 @@
+import { directoryRig } from "./rig.js";
 import { publicDemosRpcUrl } from "./substrateDiscovery.js";
 import { LISTING_QUERY_PARAMETERS } from "./testnetMetricPolicy.js";
 import { LISTING_REJECTION_CODES } from "./listingAdmission.js";
@@ -312,7 +313,8 @@ export const directoryManifest = (origin: string, demosRpc = publicDemosRpcUrl()
   schemas: { listingSummary: `${origin}/schemas/listing-summary.v2.schema.json` },
   substrates: {
     demos: {
-      network: "testnet",
+      network: directoryRig() ? "rig" : "testnet",
+      ...(directoryRig()?.stamp),
       rpcUrl: demosRpc,
       anchors: {
         "storage-program": {

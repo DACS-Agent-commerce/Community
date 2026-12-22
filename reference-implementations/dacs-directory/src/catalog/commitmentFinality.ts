@@ -8,6 +8,7 @@ import { canonicalSigningIdentity, resolveDemosPrimaryClaimKey,
 import { sdkListingSignatureVerifier } from "./sdkReaderVerifiers.js";
 
 import type { CommitmentContext } from "./commitmentContext.js";
+import type { ListingReference } from "./listingVerification.js";
 export type { CommitmentContext } from "./commitmentContext.js";
 
 type Obj = Record<string, unknown>;
@@ -42,9 +43,8 @@ export interface CommitmentVerifier {
  * does not invalidate committed sessions (DACS-1), and a marker's signed `revokedAt` is
  * seller-chosen, not authenticated consensus time.
  */
-export interface ListingEvidence {
+export interface ListingEvidence extends ListingReference {
   locator: string;
-  raw: Obj;
 }
 
 type CommitmentResult = { ok: true; committedAt: number } | { ok: false; reason: string; cause?: unknown };

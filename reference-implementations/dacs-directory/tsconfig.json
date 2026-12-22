@@ -39,7 +39,8 @@
     "**/*.ts",
     "**/*.tsx",
     "app/.well-known/**/*.ts",
-    ".next/types/**/*.ts"
+    ".next/types/**/*.ts",
+    ".next-rig/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

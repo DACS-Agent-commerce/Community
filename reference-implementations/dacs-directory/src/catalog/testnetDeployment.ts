@@ -6,7 +6,7 @@
  * the pinned chain. The node reports its own chain, so this detects a wrong
  * network rather than authenticating the node (see nodeDeployment.ts).
  */
-import { catalogNodeDeployment } from "./listingFinality.js";
+import { matchingDataStamp } from "./dataNetwork.js";
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "./nodeDeployment.js";
 
 /** The only DACS_DIRECTORY_NETWORK value this profile accepts. */
@@ -82,6 +82,11 @@ export type TestnetStartupCheck = { ok: true; chainIdentity: string } | { ok: fa
 export async function checkTestnetStartup(readBuiltRpc?: () => Promise<unknown>): Promise<TestnetStartupCheck> {
   const refusal = testnetConfigRefusal(process.env);
   if (refusal) return { ok: false, reason: refusal };
+  try {
+    matchingDataStamp(process.env.DACS_DIRECTORY_DATA ?? "data", TESTNET_NETWORK);
+  } catch {
+    return { ok: false, reason: "DACS_DIRECTORY_DATA has a non-testnet or unreadable network stamp" };
+  }
   if (readBuiltRpc) {
     try {
       const builtRpc = await readBuiltRpc();
@@ -94,6 +99,8 @@ export async function checkTestnetStartup(readBuiltRpc?: () => Promise<unknown>)
     }
   }
   try {
+    // Refuse the wrong selector before loading any optional profile or RPC.
+    const { catalogNodeDeployment } = await import("./listingFinality.js");
     const deployment = await catalogNodeDeployment(AbortSignal.timeout(STARTUP_CHAIN_CHECK_TIMEOUT_MS));
     return deployment.ok ? { ok: true, chainIdentity: deployment.chainIdentity } : { ok: false, reason: deployment.reason };
   } catch (error) {

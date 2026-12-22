@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,6 +26,7 @@ test("a data folder created by the store is 0750 under a permissive umask", () =
     const dataDir = join(root, "data");
     openStoreUnderPermissiveUmask(dataDir);
     assert.equal(folderMode(dataDir), STORE_FOLDER_MODE);
+    assert.equal(existsSync(join(dataDir, ".dacs-directory-network")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

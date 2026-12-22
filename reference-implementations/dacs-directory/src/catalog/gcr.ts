@@ -1,3 +1,4 @@
+import { demosRpc } from "./rig.js";
 import { storageResponseJson } from "./artifactLimits.js";
 /**
  * Narrow authenticated GCR identity resolution used by both routes and CLI.
@@ -11,7 +12,7 @@ import { storageResponseJson } from "./artifactLimits.js";
  * Returns the same `{ result, response }` shape as the client path.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 // Pure vendored subpaths only; no substrate client dependency.
@@ -22,15 +23,15 @@ import {
   rawPublicKey,
 } from "@kynesyslabs/dacs/crypto";
 import { sha256Hex } from "./canonical.js";
-import { DATA_DIR_MODE } from "./dataFolderMode.js";
+import { ensureDataNetwork } from "./dataNetwork.js";
 
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 const SEED_PATH = join(process.env.DACS_DIRECTORY_DATA ?? join(process.cwd(), "data"), ".indexer-seed");
 
 function indexerSeed(): Uint8Array {
+  ensureDataNetwork(dirname(SEED_PATH));
   if (existsSync(SEED_PATH)) return Uint8Array.from(Buffer.from(readFileSync(SEED_PATH, "utf8").trim(), "hex"));
   const seed = randomBytes(32);
-  mkdirSync(dirname(SEED_PATH), { recursive: true, mode: DATA_DIR_MODE });
   writeFileSync(SEED_PATH, seed.toString("hex") + "\n", { mode: 0o600 });
   return Uint8Array.from(seed);
 }

@@ -92,6 +92,12 @@ strictly party-bound bundles with verified references contribute to reputation.
 Re-run `npm run index` on a timer in deployment (the testnet units below run it every
 five minutes) — the catalog is a cache and re-verifies everything against chain each pass.
 
+### Private rig deployment
+
+The [rig guide](./deploy/rig/README.md) covers the opt-in signed profile,
+private listener, separate catalog, manual indexing and SDK loopback smoke test.
+The default network remains testnet.
+
 ### Testnet server deployment
 
 [`deploy/testnet/`](./deploy/testnet/DEPLOY-TESTNET.md) holds systemd units for the web
@@ -497,7 +503,13 @@ base64url-patched Buffer).
   finalized receipt evidence, including network/profile, transaction, writer and nonce.
   Its network reads must bound bytes before decoding and honor the supplied deadline.
   This app ships without a Demos consensus authenticator, so its default indexer
-  withholds committed credit. Node observations, saved verdicts, signatures alone
+  withholds committed credit. For a completed rig deal, Verify Deal
+  shows “Commitment not verified here” after the signature, reference and Listing
+  checks pass, because the shipped button supplies no finality verifier. The
+  browser checks the registered copy separately, and a conflicting copy role
+  fails verification. When a finality verifier is supplied, an invalid proof or
+  a verifier for a different rig fails verification.
+  Node observations, saved verdicts, signatures alone
   and injected candidate timestamps cannot enable credit. Tests use a separate signed
   fixture finality profile; that profile does not authenticate Demos consensus.
 - **Authority proof integration is pending.** Current graph and identity-tier paths

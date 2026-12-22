@@ -1,3 +1,4 @@
+import { directoryRig } from "./rig.js";
 const DEFAULT_PUBLIC_DEMOS_RPC = "https://demosnode.discus.sh";
 
 /**
@@ -8,6 +9,13 @@ const DEFAULT_PUBLIC_DEMOS_RPC = "https://demosnode.discus.sh";
  * public machine contract with NEXT_PUBLIC_DEMOS_RPC.
  */
 export function publicDemosRpcUrl(configured = process.env.NEXT_PUBLIC_DEMOS_RPC): string {
+  const rig = directoryRig();
+  if (rig) {
+    if (configured !== undefined && configured.replace(/\/$/, "") !== rig.rpc) {
+      throw new Error("NEXT_PUBLIC_DEMOS_RPC must match the rig RPC");
+    }
+    return rig.rpc;
+  }
   const raw = configured?.trim() || DEFAULT_PUBLIC_DEMOS_RPC;
   let url: URL;
   try {

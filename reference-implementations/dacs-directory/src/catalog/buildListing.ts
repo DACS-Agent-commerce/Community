@@ -1,3 +1,5 @@
+import { directoryJson } from "./networkResponse.js";
+import { demosRpc, directoryRig } from "./rig.js";
 /**
  * POST /api/dacs/build-listing — everything the wallet flow needs to publish
  * a listing, precomputed server-side:
@@ -24,7 +26,7 @@ import {
 } from "./canonical.js";
 import { logicalToStorageProgramName } from "@kynesyslabs/dacs/canonical";
 import { ed25519Verify, publicKeyFromRaw } from "@kynesyslabs/dacs/crypto";
-import { isListing, type ListingDraft, type Listing } from "@kynesyslabs/dacs/artifacts";
+import type { ListingDraft, Listing } from "@kynesyslabs/dacs/artifacts";
 import {
   resolveListingPayloadVerificationCapability,
   resolveListingRails,
@@ -46,7 +48,7 @@ import {
 } from "@/src/catalog/store";
 import { registrationMessage } from "@/src/catalog/registrationSig";
 import { negotiationBandFloorError } from "@/src/catalog/negotiationBandFloor";
-import { safePublicEndpoint } from "@/src/catalog/publicEndpoint";
+import { isDirectoryListingShape, listingSellerEndpoint } from "@/src/catalog/listingShape";
 import { verifyStoredListing } from "@/src/catalog/listingVerification";
 import { importLegacySignatureValue } from "@/src/catalog/signatureValue";
 import { pinnedNodeDeployment } from "@/src/catalog/listingFinality";
@@ -70,7 +72,7 @@ const ATTESTED_PAYLOAD_UNSUPPORTED = "This browser publisher cannot prove the se
 
 const timedOut = (error: unknown): boolean =>
   error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 
 /**
  * The seller's current account nonce from the node. The reply is byte-bounded
@@ -148,35 +150,35 @@ return async function POST(req: NextRequest) {
   } | null;
   const hex = body?.claim?.match(/([0-9a-fA-F]{64})$/)?.[1]?.toLowerCase();
   if (!hex || !body?.serviceId?.trim() || !body?.name?.trim() || !body?.description?.trim()) {
-    return NextResponse.json({ error: "need claim, serviceId, name, description" }, { status: 400 });
+    return directoryJson({ error: "need claim, serviceId, name, description" }, { status: 400 });
   }
   if (!/^[a-z0-9-]{1,64}$/.test(body.serviceId.trim())) {
-    return NextResponse.json({ error: "serviceId must be a lowercase slug (a-z, 0-9, -)" }, { status: 400 });
+    return directoryJson({ error: "serviceId must be a lowercase slug (a-z, 0-9, -)" }, { status: 400 });
   }
   if (body.description.length > 2000) {
-    return NextResponse.json({ error: "description exceeds the 2000-char spec cap" }, { status: 400 });
+    return directoryJson({ error: "description exceeds the 2000-char spec cap" }, { status: 400 });
   }
-  try { assertValidUnicode(body); } catch { return NextResponse.json({ error: "invalid Unicode" }, { status: 400 }); }
+  try { assertValidUnicode(body); } catch { return directoryJson({ error: "invalid Unicode" }, { status: 400 }); }
   if (
     !Array.isArray(body.rails) || body.rails.length > 16 ||
     !body.rails.every((v) => typeof v === "string" && v.length <= 128 && RAIL_ID_PATTERN.test(v)) ||
     !Array.isArray(body.delivery) || body.delivery.length > 16 ||
     !body.delivery.every((v) => typeof v === "string" && /^[a-z0-9:-]{1,128}$/.test(v))
   ) {
-    return NextResponse.json({ error: "rails/delivery contain invalid identifiers" }, { status: 400 });
+    return directoryJson({ error: "rails/delivery contain invalid identifiers" }, { status: 400 });
   }
   if (body.name.length > 200) {
-    return NextResponse.json({ error: "name exceeds 200 characters" }, { status: 400 });
+    return directoryJson({ error: "name exceeds 200 characters" }, { status: 400 });
   }
   const rails = body.rails.filter(Boolean);
   const delivery = body.delivery.filter(Boolean);
   const selectedRail = rails.length === 1 ? publishableRail(rails[0]) : undefined;
   if (!selectedRail || delivery.length !== 1 || !PUBLISHABLE_DELIVERY.has(delivery[0])) {
-    return NextResponse.json({ error: "pick one supported payment rail and one delivery method" }, { status: 400 });
+    return directoryJson({ error: "pick one supported payment rail and one delivery method" }, { status: 400 });
   }
   // Refused before any wallet signature is requested: no later request can succeed.
   if (delivery[0] === "deliver-attested-payload") {
-    return NextResponse.json({ error: ATTESTED_PAYLOAD_UNSUPPORTED }, { status: 409 });
+    return directoryJson({ error: ATTESTED_PAYLOAD_UNSUPPORTED }, { status: 409 });
   }
 
   const did = `did:demos:agent:${hex}`;
@@ -194,7 +196,7 @@ return async function POST(req: NextRequest) {
   const highestKnown = Math.max(0, listingVersionFloor(did, serviceId), ...priorVersions);
   const nextVersion = highestKnown + 1;
   if (!Number.isSafeInteger(nextVersion)) {
-    return NextResponse.json({ error: "this Service ID has no next listing version; choose a new Service ID" }, { status: 400 });
+    return directoryJson({ error: "this Service ID has no next listing version; choose a new Service ID" }, { status: 400 });
   }
   // The first response fixes the version. Later requests must send it back, so
   // a retry resolves that version instead of one worked out again from the catalog.
@@ -202,51 +204,57 @@ return async function POST(req: NextRequest) {
   const listingVersion: unknown = staged ? body.listingVersion : nextVersion;
   if (typeof listingVersion !== "number" || !Number.isSafeInteger(listingVersion) ||
     listingVersion < 1 || listingVersion > nextVersion) {
-    return NextResponse.json({ error: "listingVersion must be the version the first step returned or one this seller already published" }, { status: 400 });
+    return directoryJson({ error: "listingVersion must be the version the first step returned or one this seller already published" }, { status: 400 });
   }
 
   const category = (body.category ?? "services.other").trim().toLowerCase();
   if (!/^[a-z0-9.-]{1,64}$/.test(category) || category.split(".").some((part) => !part)) {
-    return NextResponse.json({ error: "category must be dot-notation (e.g. services.code-review)" }, { status: 400 });
+    return directoryJson({ error: "category must be dot-notation (e.g. services.code-review)" }, { status: 400 });
   }
   if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.length > 16 ||
     !body.tags.every((t) => typeof t === "string" && t.length <= 32))) {
-    return NextResponse.json({ error: "tags must contain at most 16 values of 32 characters" }, { status: 400 });
+    return directoryJson({ error: "tags must contain at most 16 values of 32 characters" }, { status: 400 });
   }
   const tags = (body.tags ?? []).map((t) => t.trim()).filter(Boolean);
-  const publicEndpoint = body.publicEndpoint ? safePublicEndpoint(body.publicEndpoint.trim()) : undefined;
-  if (body.publicEndpoint && !publicEndpoint) {
-    return NextResponse.json({ error: "public endpoint must be a safe HTTPS URL of at most 2048 characters" }, { status: 400 });
+  const rig = directoryRig();
+  // Preserve the exact signed origin in rig mode, including the absence of a trailing slash.
+  const endpoint = rig ? body.publicEndpoint : (body.publicEndpoint || undefined)?.trim();
+  const publicEndpoint = listingSellerEndpoint(endpoint);
+  if (endpoint !== undefined && !publicEndpoint) {
+    const error = rig
+      ? "public endpoint must exactly match a signed sellerOrigins entry"
+      : "public endpoint must be a safe HTTPS URL of at most 2048 characters";
+    return directoryJson({ error }, { status: 400 });
   }
   const pricingKind = body.pricing?.kind ?? "fixed";
   if (!PUBLISHABLE_PRICING_KINDS.includes(pricingKind)) {
-    return NextResponse.json({ error: "unsupported pricing model" }, { status: 400 });
+    return directoryJson({ error: "unsupported pricing model" }, { status: 400 });
   }
   const amount = body.pricing?.amount?.trim() ?? "";
   const currency = body.pricing?.currency?.trim() ?? "";
   const decimal = /^(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/;
   if (!decimal.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !/^[A-Za-z0-9._:-]{1,32}$/.test(currency)) {
-    return NextResponse.json({ error: "pricing needs a positive canonical amount and currency" }, { status: 400 });
+    return directoryJson({ error: "pricing needs a positive canonical amount and currency" }, { status: 400 });
   }
   if (pricingKind === "negotiable" && (
     !Number.isSafeInteger(body.pricing?.minPct) || !Number.isSafeInteger(body.pricing?.maxPct) ||
     Number(body.pricing?.minPct) < 0 || Number(body.pricing?.minPct) >= 100 || Number(body.pricing?.maxPct) < 0
-  )) return NextResponse.json({ error: "negotiation percentages must be nonnegative integers in this publisher profile" }, { status: 400 });
+  )) return directoryJson({ error: "negotiation percentages must be nonnegative integers in this publisher profile" }, { status: 400 });
   const floorError = pricingKind === "negotiable"
     ? negotiationBandFloorError({ amount }, Number(body.pricing?.minPct))
     : undefined;
-  if (floorError) return NextResponse.json({ error: floorError }, { status: 400 });
+  if (floorError) return directoryJson({ error: floorError }, { status: 400 });
   if (pricingKind === "auction" && body.pricing?.selectionRule && !["lowest-price", "highest-price", "first-acceptable"].includes(body.pricing.selectionRule)) {
-    return NextResponse.json({ error: "unsupported auction selection rule" }, { status: 400 });
+    return directoryJson({ error: "unsupported auction selection rule" }, { status: 400 });
   }
   const meteredUnit = body.pricing?.unit?.trim() ?? "";
   const minTotal = body.pricing?.minTotal?.trim() ?? "";
   if (pricingKind === "metered" && (!meteredUnit || meteredUnit.length > 64)) {
-    return NextResponse.json({ error: "metered pricing needs a unit of at most 64 characters" }, { status: 400 });
+    return directoryJson({ error: "metered pricing needs a unit of at most 64 characters" }, { status: 400 });
   }
   if (pricingKind === "metered" && minTotal && (
     !decimal.test(minTotal) || !Number.isFinite(Number(minTotal)) || Number(minTotal) <= 0
-  )) return NextResponse.json({ error: "metered minimum must be a positive canonical amount" }, { status: 400 });
+  )) return directoryJson({ error: "metered minimum must be a positive canonical amount" }, { status: 400 });
 
   // LP-6: resolve rail authority before the seller signs anything.
   const payPhase = { kind: selectedRail.phaseKind, parameters: { rail: selectedRail.railId } };
@@ -260,7 +268,7 @@ return async function POST(req: NextRequest) {
     inCodeDefinitions: inCodeDefinitions.map((definition) => ({ ...definition })),
   });
   if (!railAuthorityPermitsPublication(railResolution)) {
-    return NextResponse.json(
+    return directoryJson(
       {
         error: `listing rail authority is ${railResolution.disposition} (${railResolution.reason}), not verified (DACS-1 LP-6); publication refused`,
         railResolution,
@@ -277,7 +285,7 @@ return async function POST(req: NextRequest) {
   const identityPresentedAt = body.identitySignature ? Number(body.identityPresentedAt) : serverNow;
   if (body.identitySignature && (
     !Number.isSafeInteger(identityPresentedAt) || identityPresentedAt > serverNow + 60_000
-  )) return NextResponse.json({ error: "identity presentation expired; restart the publish step" }, { status: 409 });
+  )) return directoryJson({ error: "identity presentation expired; restart the publish step" }, { status: 409 });
   const identityScope = {
     bundleVersion: "1",
     presentedBy: did,
@@ -286,13 +294,13 @@ return async function POST(req: NextRequest) {
   };
   const identityMessage = BUNDLE_SEPARATOR + contentHash(identityScope);
   if (!body.identitySignature) {
-    return NextResponse.json({ identityMessage, identityPresentedAt, listingVersion });
+    return directoryJson({ identityMessage, identityPresentedAt, listingVersion });
   }
   const identitySigHex = body.identitySignature.replace(/^(0x)+/i, "");
   // Wallets return hex; CORE §B.7 SIG-6 stores canonical unpadded base64url.
   const identitySignatureValue = importLegacySignatureValue(identitySigHex.toLowerCase(), "lowercase-hex");
   if (!identitySignatureValue) {
-    return NextResponse.json({ error: "identity signature must be a 64-byte Ed25519 signature" }, { status: 400 });
+    return directoryJson({ error: "identity signature must be a 64-byte Ed25519 signature" }, { status: 400 });
   }
   let identityOk = false;
   try {
@@ -302,7 +310,7 @@ return async function POST(req: NextRequest) {
       publicKeyFromRaw(Uint8Array.from(Buffer.from(hex, "hex"))),
     );
   } catch { /* malformed keys/signatures fail closed */ }
-  if (!identityOk) return NextResponse.json({ error: "identity presentation signature is invalid" }, { status: 400 });
+  if (!identityOk) return directoryJson({ error: "identity presentation signature is invalid" }, { status: 400 });
   const logicalAddress = listingAddress(did, serviceId, listingVersion);
   const chainIdentity = pinnedChainIdentity();
   const retained = loadListingPreparation(chainIdentity, logicalAddress);
@@ -326,7 +334,7 @@ return async function POST(req: NextRequest) {
   };
   const exactRepeat = preparation ? repeatsPreparation(preparation) : false;
   if (identityPresentedAt < serverNow - 15 * 60_000 && !exactRepeat) {
-    return NextResponse.json({ error: "identity presentation expired; restart the publish step" }, { status: 409 });
+    return directoryJson({ error: "identity presentation expired; restart the publish step" }, { status: 409 });
   }
   const pricingTerm = {
     amount,
@@ -375,6 +383,7 @@ return async function POST(req: NextRequest) {
   ];
   const listing = {
     dacsVersion: "1",
+    ...(rig && { pinVersion: rig.stamp.pinVersion, chainIdentity: rig.stamp.chainIdentity }),
     listingId: serviceId,
     listingVersion,
     requiredCapabilities: ["SR-2"],
@@ -449,7 +458,7 @@ return async function POST(req: NextRequest) {
   let publishedHash = hash;
   let tx: Record<string, unknown> | null = null;
   const lookupUncertain = (reason: string) => `could not safely determine whether this listing version already exists: ${reason}`;
-  const unresolvedPreparation = (anchor: string, lookupReason?: string) => NextResponse.json({
+  const unresolvedPreparation = (anchor: string, lookupReason?: string) => directoryJson({
     error: "this listing version has a saved transaction preparation whose outcome is unresolved; recover its anchor before preparing another create" +
       (lookupReason === undefined ? "" : `; ${lookupUncertain(lookupReason)}`),
     logicalAddress,
@@ -457,12 +466,12 @@ return async function POST(req: NextRequest) {
   }, { status: 409 });
   const checkListingSignature = (): { signedCandidate: Record<string, unknown> } | { refusal: NextResponse } => {
     if (typeof body.listingSignature !== "string") {
-      return { refusal: NextResponse.json({ error: "listing signature must be a 64-byte Ed25519 signature" }, { status: 400 }) };
+      return { refusal: directoryJson({ error: "listing signature must be a 64-byte Ed25519 signature" }, { status: 400 }) };
     }
     const listingSigHex = body.listingSignature.replace(/^(0x)+/i, "");
     const listingSignatureValue = importLegacySignatureValue(listingSigHex.toLowerCase(), "lowercase-hex");
     if (!listingSignatureValue) {
-      return { refusal: NextResponse.json({ error: "listing signature must be a 64-byte Ed25519 signature" }, { status: 400 }) };
+      return { refusal: directoryJson({ error: "listing signature must be a 64-byte Ed25519 signature" }, { status: 400 }) };
     }
     let listingSignatureValid = false;
     try {
@@ -480,8 +489,8 @@ return async function POST(req: NextRequest) {
         value: listingSignatureValue,
       },
     };
-    if (!listingSignatureValid || !isListing(signedCandidate)) {
-      return { refusal: NextResponse.json({ error: "the signed listing failed current SDK validation" }, { status: 400 }) };
+    if (!listingSignatureValid || !isDirectoryListingShape(signedCandidate)) {
+      return { refusal: directoryJson({ error: "the signed listing failed current SDK validation" }, { status: 400 }) };
     }
     return { signedCandidate };
   };
@@ -495,7 +504,7 @@ return async function POST(req: NextRequest) {
       }
       return unresolvedPreparation(preparation.anchorAddress, resolution.reason);
     }
-    return NextResponse.json({ error: lookupUncertain(resolution.reason) }, { status: 503 });
+    return directoryJson({ error: lookupUncertain(resolution.reason) }, { status: 503 });
   }
   const nodeOutsidePin = async (): Promise<NextResponse | null> => {
     // Broadcasting is the seller's irreversible step, so refuse a node outside
@@ -505,9 +514,9 @@ return async function POST(req: NextRequest) {
       deployment = await pinnedNodeDeployment();
     } catch (error) {
       const cause = error instanceof Error ? error.message : "unknown failure";
-      return NextResponse.json({ error: `could not read the Demos node's build and chain (${cause}); no transaction was prepared` }, { status: 503 });
+      return directoryJson({ error: `could not read the Demos node's build and chain (${cause}); no transaction was prepared` }, { status: 503 });
     }
-    return deployment.ok ? null : NextResponse.json({ error: `${deployment.reason}; no transaction was prepared` }, { status: 409 });
+    return deployment.ok ? null : directoryJson({ error: `${deployment.reason}; no transaction was prepared` }, { status: 409 });
   };
   // Bind current authority to each authenticated artifact selected for recovery.
   const listingUsesAuthorizedRail = (candidate: Listing): boolean => {
@@ -535,7 +544,7 @@ return async function POST(req: NextRequest) {
   if (resolution.status === "present") {
     const verified = await verifyStoredListing(resolution.record.data, resolution.address);
     if (!verified || verified.profile !== "dacs-v0.1" || !recoverable(verified)) {
-      return NextResponse.json(
+      return directoryJson(
         { error: "the existing owner-bound program does not contain the expected authenticated listing candidate; choose a new Service ID" },
         { status: 409 },
       );
@@ -557,7 +566,7 @@ return async function POST(req: NextRequest) {
     // A version slot is write-once: a taken version the resolver cannot find
     // is not free, so no second create may be prepared for it.
     if (listingVersion !== nextVersion) {
-      return NextResponse.json(
+      return directoryJson(
         { error: "this seller already published this version, but its native binding could not be recovered; no transaction was prepared. Retry once the lookup has caught up, or choose a new Service ID" },
         { status: 409 },
       );
@@ -566,7 +575,7 @@ return async function POST(req: NextRequest) {
     // Do not prepare a broadcastable transaction until the wallet has signed
     // the exact artifact returned by the preview response.
     if (body.listingSignature === undefined) {
-      return NextResponse.json({
+      return directoryJson({
         listing,
         message,
         contentHash: hash,
@@ -590,7 +599,7 @@ return async function POST(req: NextRequest) {
       nonce = await accountNonce(hex);
     } catch (error) {
       const cause = error instanceof Error ? error.message : "unknown failure";
-      return NextResponse.json({ error: `could not read the account nonce (${cause}); no transaction was prepared` }, { status: 503 });
+      return directoryJson({ error: `could not read the account nonce (${cause}); no transaction was prepared` }, { status: 503 });
     }
     const txNonce = nonce + 1;
     anchorAddress = deriveStorageAddress(owner, programName, txNonce, LIVE_STORAGE_SALT);
@@ -656,7 +665,7 @@ return async function POST(req: NextRequest) {
   };
   const signedAt = Date.now();
 
-  return NextResponse.json({
+  return directoryJson({
     listing: publishedListing,
     ...(exists ? {} : { message: LISTING_SEPARATOR + publishedHash }),
     contentHash: publishedHash,

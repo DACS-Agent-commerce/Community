@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -190,4 +191,13 @@ test("a source build is accepted only from a clean pinned checkout whose output 
   const rebuilt = setup({ source: true, stale: "removed.js" });
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
   assert.match(rebuilt.manifest ?? "", /^[0-9a-f]{64} {2}index\.js\n$/);
+});
+
+test("a local SDK path is refused outside rig mode before any install", () => {
+  const run = spawnSync("bash", [fileURLToPath(script)], {
+    env: { ...process.env, DACS_DIRECTORY_NETWORK: "testnet", DACS_DIRECTORY_SDK_PATH: "/unused" },
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /DACS_DIRECTORY_SDK_PATH is rig only/);
 });

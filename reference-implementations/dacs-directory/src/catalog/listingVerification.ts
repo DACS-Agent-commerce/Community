@@ -1,3 +1,6 @@
+import type { AnchorRecord } from "./chain.js";
+import { matchesListingCreate } from "./rigListingCreate.js";
+import { listingNetworkPin } from "./rig.js";
 import { canonicalize, contentHash, stripSignature } from "./canonical.js";
 import { legacyCanonicalize, legacyListingHash } from "./legacyListingHash.js";
 import {
@@ -21,7 +24,7 @@ import { identityBundleHash } from "../../vendor/dacs-sdk/dist/identity/bundle.j
 import { sameCanonicalClaimIdentity } from "../../vendor/dacs-sdk/dist/identity/claimReference.js";
 import { isHistoricalListing } from "./legacyListingShape.js";
 import { negotiationBandFloorError } from "./negotiationBandFloor.js";
-import { safePublicEndpoint } from "./publicEndpoint.js";
+import { isDirectoryListingShape, listingSellerEndpoint } from "./listingShape.js";
 import {
   canonicalSigningIdentity,
   resolvePrimaryClaimKey,
@@ -34,6 +37,8 @@ import {
 } from "./primaryClaimKey.js";
 import { canonicalSignatureBytes, importLegacySignatureValue, legacySignatureBytes, presentationSignatureBytes } from "./signatureValue.js";
 import type { RevocationBinding } from "./types.js";
+
+export { listingSellerEndpoint };
 
 const SEPARATOR = "dacs-listing:v1:";
 /** DACS-1 LR-2: the canonical form (signature omitted) of a listing is at most 16 KB. */
@@ -141,7 +146,7 @@ function withinDirectoryProfile(listing: Record<string, unknown>): boolean {
     pipeline.every((step) => step?.kind !== "negotiate-sealed-envelope" ||
       (validSelectionRule(record(step.parameters)?.selectionRule) && record(step.parameters)?.selectionRule === pricing?.selectionRule)) &&
     typeof offering?.category === "string" && /^[a-z0-9.-]{1,64}$/.test(offering.category) &&
-    (seller?.publicEndpoint === undefined || safePublicEndpoint(seller.publicEndpoint) !== undefined) &&
+    (seller?.publicEndpoint === undefined || listingSellerEndpoint(seller.publicEndpoint) !== undefined) &&
     (typeof conflictOfLawsRule !== "string" || !conflictOfLawsRule.startsWith("rule-ref:") || /^rule-ref:\S+$/.test(conflictOfLawsRule));
 }
 function verificationMethodFailure(raw: Record<string, unknown>): boolean {
@@ -240,15 +245,33 @@ async function verifyListingArtifact(
   raw: Record<string, unknown>,
   resolveKey: ResolvePrimaryClaimKey,
   { canonicalize: serializeScope, hashScope, validateListing }: ScopeProfile = CURRENT_PROFILE,
+  pinnedByCreate = false,
 ): Promise<ListingVerificationResult> {
+  // Check before either serializer or legacy verification can admit a listing.
+  const rig = listingNetworkPin();
+  const profile = record(raw.profile);
+  const designations = [raw, profile, record(raw.networkBinding)];
+  if (!rig && designations.some(fields => fields?.kind === "rig" || fields?.network === "rig" ||
+      (typeof fields?.pinVersion === "string" && fields.pinVersion.startsWith("rig/")))) {
+    return invalid("NORMATIVE_LISTING_INVALID");
+  }
+  if (rig) {
+    // The SDK's "demos-testnet" designation belongs only to the independently
+    // verified CREATE metadata, never to the signed Listing itself.
+    const hasSignedPin = raw.pinVersion === rig.pinVersion || profile?.pinVersion === rig.pinVersion;
+    if ((!pinnedByCreate && !hasSignedPin) || designations.some(fields =>
+      (fields?.pinVersion !== undefined && fields.pinVersion !== rig.pinVersion) ||
+      (fields?.chainIdentity !== undefined && fields.chainIdentity !== rig.chainIdentity) ||
+      (fields?.network !== undefined && fields.network !== "rig") ||
+      (fields?.kind !== undefined && fields.kind !== "rig"))) {
+      return invalid("NORMATIVE_LISTING_INVALID");
+    }
+  }
   if (raw.signatures !== undefined) return invalid("LISTING_SIGNATURE_INVALID");
   // Select the profile before validating it. A failed current artifact must
   // never acquire the looser legacy contract by adding draft SDK fields.
   if ("dacsVersion" in raw) {
-    // Validate the exact received bytes, as the pinned SDK reader does at step
-    // 1. CF-2 scheme-case leniency applies to standalone ClaimReference
-    // lookups, never to ClaimReferences inside a signed artifact.
-    if (!validateListing(raw)) {
+    if (!isDirectoryListingShape(raw, validateListing)) {
       return invalid(verificationMethodFailure(raw)
         ? "VERIFICATION_METHOD_INVALID"
         : "NORMATIVE_LISTING_INVALID");
@@ -369,6 +392,49 @@ export async function verifyListing(
 ): Promise<VerifiedListing | null> {
   const result = await verifyListingResult(raw, resolveKey);
   return result.ok ? result.value : null;
+}
+
+/** Native reads may also carry a profile binding from the settled CREATE.
+ * A loose document or user-provided locator alone never grants that authority. */
+export async function verifyAnchoredListingResult(
+  anchor: AnchorRecord, address: string, createProof?: string,
+  resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
+): Promise<ListingVerificationResult> {
+  const rig = listingNetworkPin();
+  const binding = record(anchor.metadata?.networkBinding);
+  if (!rig && typeof binding?.pinVersion === "string" && binding.pinVersion.startsWith("rig/")) {
+    return invalid("NORMATIVE_LISTING_INVALID");
+  }
+  if (rig) {
+    try {
+      if (createProof && matchesListingCreate(rig, address, anchor, createProof)) {
+        return await verifyListingArtifact(structuredClone(anchor.data), resolveKey, CURRENT_PROFILE, true);
+      }
+    } catch { /* malformed anchor */ }
+    return invalid("NORMATIVE_LISTING_INVALID");
+  }
+  return verifyStoredListingResult(anchor.data, address, resolveKey);
+}
+
+/** Separate from signed bytes. Only the native read and settled scan supply these fields. */
+export interface ListingReference {
+  raw: Record<string, unknown>;
+  locator?: string;
+  rigAnchor?: Omit<AnchorRecord, "data" | "acl"> & { createProof?: string };
+}
+
+export async function verifyReferencedListing(
+  { raw, locator, rigAnchor }: ListingReference,
+  resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
+): Promise<VerifiedListing | null> {
+  const rig = listingNetworkPin();
+  if (rigAnchor !== undefined || rig) {
+    if (!locator || !rig || !rigAnchor) return null;
+    // Bind the proof to the very bytes checked against the deal's content hash.
+    const result = await verifyAnchoredListingResult({ ...rigAnchor, data: raw }, locator, rigAnchor.createProof, resolveKey);
+    return result.ok ? result.value : null;
+  }
+  return locator ? verifyStoredListing(raw, locator, resolveKey) : verifyListing(raw, resolveKey);
 }
 
 /**

@@ -1,3 +1,5 @@
+import { directoryJson } from "@/src/catalog/networkResponse";
+import { demosRpc } from "@/src/catalog/rig";
 import { storageResponseJson } from "@/src/catalog/artifactLimits";
 /**
  * GET /api/dacs/status — catalog freshness vs the chain.
@@ -7,7 +9,7 @@ import { storageResponseJson } from "@/src/catalog/artifactLimits";
  */
 
 import { catalogScanProgress } from "@/src/catalog/freshness";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { indexerDiagnostics, loadCatalog, loadScanState } from "@/src/catalog/store";
 import {
   cursorProgressDiagnostics,
@@ -16,14 +18,14 @@ import {
 import { chainResetRequired, chainResetThreshold, cursorAheadBy } from "@/src/catalog/chainContinuity";
 import { finalityRule, isTipId, readTipObservation, settledFromTip, tipUnchangedMs } from "@/src/catalog/scanFinality";
 
-const RPC = (process.env.DEMOS_RPC ?? "https://demosnode.discus.sh/").replace(/\/$/, "");
+const RPC = demosRpc();
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   const diagnosticsQuery = parseStatusDiagnosticsQuery(req.nextUrl.searchParams);
   if (!diagnosticsQuery.ok) {
-    return NextResponse.json({ error: diagnosticsQuery.error }, { status: 400 });
+    return directoryJson({ error: diagnosticsQuery.error }, { status: 400 });
   }
   const catalog = loadCatalog();
   const scan = loadScanState();
@@ -62,7 +64,7 @@ export async function GET(req: NextRequest) {
     ? { aboveId: Math.max(0, chainLatestTx - rule.depth), atMs: observation.since + rule.seconds * 1_000 }
     : undefined;
   const cursorProgress = cursorProgressDiagnostics(scan, settled, Date.now(), undefined, finalAfter);
-  return NextResponse.json({
+  return directoryJson({
     generatedAt: catalog.generatedAt,
     scanProgress: catalogScanProgress(catalog),
     legacyVetUnsupportedDeals: catalog.sellers.reduce((count, seller) => count + (seller.deals ?? []).filter(
