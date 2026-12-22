@@ -505,8 +505,10 @@ base64url-patched Buffer).
   This app ships without a Demos consensus authenticator, so its default indexer
   withholds committed credit. For a completed rig deal, Verify Deal
   shows “Commitment not verified here” after the signature, reference and Listing
-  checks pass. The browser checks the registered copy separately. A conflicting
-  copy role, invalid proof or verifier for a different rig fails verification.
+  checks pass, because the shipped button supplies no finality verifier. The
+  browser checks the registered copy separately, and a conflicting copy role
+  fails verification. When a finality verifier is supplied, an invalid proof or
+  a verifier for a different rig fails verification.
   Node observations, saved verdicts, signatures alone
   and injected candidate timestamps cannot enable credit. Tests use a separate signed
   fixture finality profile; that profile does not authenticate Demos consensus.

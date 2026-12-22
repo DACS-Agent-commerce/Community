@@ -405,7 +405,7 @@ export async function verifyAnchoredListingResult(
   if (!rig && typeof binding?.pinVersion === "string" && binding.pinVersion.startsWith("rig/")) {
     return invalid("NORMATIVE_LISTING_INVALID");
   }
-  if (rig && (createProof !== undefined || anchor.metadata?.networkBinding !== undefined)) {
+  if (rig) {
     try {
       if (createProof && matchesListingCreate(rig, address, anchor, createProof)) {
         return await verifyListingArtifact(structuredClone(anchor.data), resolveKey, CURRENT_PROFILE, true);
@@ -427,8 +427,9 @@ export async function verifyReferencedListing(
   { raw, locator, rigAnchor }: ListingReference,
   resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
 ): Promise<VerifiedListing | null> {
-  if (rigAnchor !== undefined) {
-    if (!locator || !listingNetworkPin() || !rigAnchor) return null;
+  const rig = listingNetworkPin();
+  if (rigAnchor !== undefined || rig) {
+    if (!locator || !rig || !rigAnchor) return null;
     // Bind the proof to the very bytes checked against the deal's content hash.
     const result = await verifyAnchoredListingResult({ ...rigAnchor, data: raw }, locator, rigAnchor.createProof, resolveKey);
     return result.ok ? result.value : null;

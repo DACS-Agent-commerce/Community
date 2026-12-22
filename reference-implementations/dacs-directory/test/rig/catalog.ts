@@ -16,13 +16,17 @@ import { signedRailSnapshot } from "../signed-rail-snapshot.js";
 import { createBuildListingPost } from "../../src/catalog/buildListing.js";
 import { deriveStorageAddress } from "../../src/catalog/chain.js";
 import { listingCreateProof } from "../../src/catalog/rigListingCreate.js";
-import { verifyAnchoredListingResult, verifyListing, verifyStoredListing } from "../../src/catalog/listingVerification.js";
+import { verifyAnchoredListingResult, verifyListing, verifyReferencedListing, verifyStoredListing } from "../../src/catalog/listingVerification.js";
 import { catalogJson } from "../../src/catalog/http.js";
 import { directoryRig } from "../../src/catalog/rig.js";
+import { listingSummarySchema, openApiDocument } from "../../src/catalog/contracts.js";
 import { GET as manifest } from "../../app/.well-known/dacs-directory.json/route.js";
 import { GET as listings } from "../../app/api/dacs/listings/route.js";
 import { GET as artifact } from "../../app/api/dacs/artifact/route.js";
 import { GET as health } from "../../app/api/health/route.js";
+import { GET as openApi } from "../../app/openapi.json/route.js";
+import { GET as listingSchema } from "../../app/schemas/listing-summary.v2.schema.json/route.js";
+import { GET as listingSchemaRedirect } from "../../app/schemas/listing-summary.schema.json/route.js";
 
 const stamp = directoryRig()!.stamp;
 assert.equal(stamp.hash, process.env.EXPECTED_HASH);
@@ -74,6 +78,37 @@ assert.ok((await admit({})).ok);
 assert.deepEqual(await admit({}, true), { ok: false, code: "LISTING_SIGNATURE_INVALID" });
 assert.ok((await admit({ pinVersion, profile: { chainIdentity } })).ok);
 assert.ok((await admit({ ...explicitRig, profile: explicitRig })).ok);
+// Anchored rig reads must carry a matching settled CREATE proof even when the
+// Listing itself signs the rig pin and the node omits networkBinding metadata.
+const signedPinAnchor = { owner: seller.owner, programName, storageAddress: address, data: listing };
+assert.deepEqual(await verifyAnchoredListingResult(signedPinAnchor, address), { ok: false, code: "NORMATIVE_LISTING_INVALID" });
+assert.deepEqual(await verifyAnchoredListingResult({ ...signedPinAnchor, metadata: {} }, address), { ok: false, code: "NORMATIVE_LISTING_INVALID" });
+assert.equal(await verifyReferencedListing({ raw: listing, locator: address }), null);
+assert.equal(await verifyReferencedListing({
+  raw: listing,
+  locator: address,
+  rigAnchor: { owner: seller.owner, programName, storageAddress: address },
+}), null);
+const legacySignedScope = {
+  agentId: seller.claim,
+  serviceId: "legacy-rig-svc",
+  name: "Legacy rig service",
+  description: "Legacy listing carrying a signed rig pin",
+  claimRequirements: [],
+  supportedNegotiation: ["negotiate-fixed-price"],
+  supportedPaymentRails: ["pay-dem"],
+  supportedDelivery: ["deliver-attested-payload"],
+  pinVersion,
+  chainIdentity,
+};
+const legacySignedListing = {
+  ...legacySignedScope,
+  signature: { algorithm: "ed25519", signer: seller.claim, value: seller.sign("dacs-listing:v1:", legacyListingHash(legacySignedScope)) },
+};
+assert.deepEqual(
+  await verifyAnchoredListingResult({ owner: seller.owner, programName, storageAddress: address, data: legacySignedListing }, address),
+  { ok: false, code: "NORMATIVE_LISTING_INVALID" },
+);
 for (const fields of [
   ...contradictions,
   { profile: { pinVersion: "rig/" + "f".repeat(64) } }, { chainIdentity: "f".repeat(64) },
@@ -112,6 +147,21 @@ for (const admitted of [true, false]) {
   assert.equal(indexed.deals[0].refsVerified, admitted);
 }
 storage.mock.restore();
+
+// A seller-signed rig pin with no CREATE proof and no networkBinding metadata
+// must never be published by the indexer in rig mode.
+const unprovedFetch = mock.method(globalThis, "fetch", async () =>
+  Response.json({ success: true, owner: seller.owner, programName, storageAddress: address, data: listing }));
+try {
+  const unprovedIndexed = await indexRegistration(
+    { primaryClaim: seller.claim, displayName: "unproved", listingAnchors: [address] },
+    undefined, async () => ({}), undefined, undefined, undefined,
+    fixtureCommitments, { ...loadScanState(), rigListingCreates: {} },
+  );
+  assert.equal(unprovedIndexed.listings.length, 0);
+} finally {
+  unprovedFetch.mock.restore();
+}
 
 // Use the completed CREATE-bound deal and the same verdict as the browser button.
 // The test authority authenticates fixture receipts only. The deployed UI has no such adapter.
@@ -227,6 +277,33 @@ req.headers.set("if-none-match", raw.headers.get("etag")!);
 const cached = catalogJson(req, listing, { rawDocument: true });
 assert.equal(cached.status, 304);
 assert.equal(cached.headers.get("x-dacs-profile-hash"), stamp.hash);
+
+// OpenAPI and Listing schema documents must be served verbatim in rig mode
+// while retaining rig response headers on ordinary, conditional and redirect replies.
+for (const [path, handler, expected] of [
+  ["/openapi.json", openApi, openApiDocument(rig.origin)],
+  ["/schemas/listing-summary.v2.schema.json", listingSchema, listingSummarySchema],
+] as const) {
+  const docReq = new NextRequest(rig.origin + path);
+  const res = await handler(docReq);
+  assert.equal(res.status, 200, path);
+  assert.equal(res.headers.get("x-dacs-network"), "rig", path);
+  assert.equal(res.headers.get("x-dacs-label"), "rig - not testnet", path);
+  assert.equal(res.headers.get("x-dacs-profile-hash"), stamp.hash, path);
+  assert.equal(res.headers.get("x-dacs-pin-version"), stamp.pinVersion, path);
+  const parsed = await res.json();
+  assert.equal("networkProfile" in parsed, false, path);
+  assert.deepEqual(parsed, JSON.parse(JSON.stringify(expected)), path);
+  const conditional = await handler(new NextRequest(rig.origin + path, {
+    headers: { "if-none-match": res.headers.get("etag")! },
+  }));
+  assert.equal(conditional.status, 304, path);
+  assert.equal(conditional.headers.get("x-dacs-profile-hash"), stamp.hash, path);
+}
+const schemaRedirect = await listingSchemaRedirect();
+assert.equal(schemaRedirect.status, 308);
+assert.equal(schemaRedirect.headers.get("location"), "/schemas/listing-summary.v2.schema.json");
+assert.equal(schemaRedirect.headers.get("x-dacs-profile-hash"), stamp.hash);
 
 // Exercise all three wallet POSTs with a signed rail snapshot. Leave the
 // deployment preflight on the same loopback node as the startup checks.

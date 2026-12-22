@@ -156,6 +156,12 @@ async function checkWeb(env, second, swapped, repinned) {
       assert.equal(response.status, 200, path);
       assert.equal((await response.json()).networkProfile.hash, env.EXPECTED_HASH);
     }
+    for (const path of ["/openapi.json", "/schemas/listing-summary.v2.schema.json"]) {
+      const response = await fetch(base + path);
+      assert.equal(response.status, 200, path);
+      assert.equal(response.headers.get("x-dacs-profile-hash"), env.EXPECTED_HASH, path);
+      assert.equal("networkProfile" in (await response.json()), false, path);
+    }
     second.hash = "e".repeat(64);
     assert.equal((await fetch(base + "/api/dacs/listings")).status, 503);
   } finally { server.kill(); }

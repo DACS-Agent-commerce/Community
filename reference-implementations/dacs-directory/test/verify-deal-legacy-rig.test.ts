@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
+import { canonicalize, contentHash, sha256Hex, stripSignature } from "@kynesyslabs/dacs/canonical";
 import { ed25519Sign, privateKeyFromSeed } from "@kynesyslabs/dacs/crypto";
 import { deriveStorageAddress } from "../src/catalog/chain.js";
 import { legacyListingHash } from "../src/catalog/legacyListingHash.js";
@@ -54,13 +54,19 @@ function makeLegacyListing(extra: Obj = {}): { raw: Obj; contentHash: string } {
   };
 }
 
-function makeLegacyDeal(jobId: string, listingHash: string): { agreement: Obj; bundle: Obj } {
+function makeLegacyDeal(
+  jobId: string,
+  listingHash: string,
+  normativeListingPin = false,
+): { agreement: Obj; bundle: Obj } {
+  const listingRef = { listingId: "svc", version: 1, contentHash: listingHash };
   const agreementScope: Obj = {
     jobId,
     pattern: "fixed-price",
     buyer,
     seller,
     listingRef: listingLocator,
+    ...(normativeListingPin ? { dacsSdkListingPin: listingRef } : {}),
     price: { amount: "1", asset: "DEM", decimals: 18, rail: "pay-dem" },
     delivery: { phase: "deliver-attested-payload", format: "application/json" },
     expiresAt: "2099-01-01T00:00:00.000Z",
@@ -73,7 +79,7 @@ function makeLegacyDeal(jobId: string, listingHash: string): { agreement: Obj; b
     bundleVersion: "1",
     jobId,
     outcome: "completed",
-    listingRef: { listingId: "svc", version: 1, contentHash: listingHash },
+    listingRef,
     agreementRef: { kind: "dacs-3-agreement", id: `agreement-${jobId}`, contentHash: legacyListingHash(agreementScope) },
     parties: [
       { role: "buyer", primaryClaim: buyer, bundleHash: "a".repeat(64) },
@@ -209,7 +215,7 @@ function mockDealFetch(
   });
 }
 
-test("completed legacy rig deal with signed-pin legacy Listing reports unverified commitment", async (t) => {
+test("completed legacy rig deal with signed-pin legacy Listing without CREATE proof is refused", async (t) => {
   const jobId = "rig-legacy-pinned";
   const listed = makeLegacyListing({ pinVersion, chainIdentity });
   const { agreement, bundle } = makeLegacyDeal(jobId, listed.contentHash);
@@ -224,22 +230,20 @@ test("completed legacy rig deal with signed-pin legacy Listing reports unverifie
     const evidence = await verifyDealEvidence(buyerBundleLocator, buyer);
     assert.equal(evidence.signaturesOk, true);
     assert.equal(evidence.refsOk, false);
-    assert.equal(evidence.verification.ok, false);
-    assert.equal(evidence.verification.commitment, "unverified");
+    assert.equal(evidence.verification.commitment, undefined);
 
     const verdict = await verifyDeal(buyerBundleLocator, buyer, seller);
-    assert.equal(verdict.verdict, "limited");
+    assert.equal(verdict.verdict, "fail");
     assert.equal(verdict.ok, false);
-    assert.equal(verdict.copyVerified, true);
-    assert.equal(verdict.commitment, "unverified");
-    assert.match(verdict.reason ?? "", /commitment not verified here/i);
+    assert.equal(verdict.copyVerified, false);
+    assert.equal(verdict.commitment, undefined);
   });
 });
 
 test("completed legacy rig deal with CREATE-admitted current Listing reports unverified commitment", async (t) => {
   const jobId = "rig-legacy-create";
   const current = await vector(jobId);
-  const { agreement, bundle } = makeLegacyDeal(jobId, contentHash(current.listing));
+  const { agreement, bundle } = makeLegacyDeal(jobId, contentHash(current.listing), true);
   mockDealFetch(t, {
     jobId,
     bundle,
@@ -266,14 +270,14 @@ test("completed legacy rig deal with CREATE-admitted current Listing reports unv
 test("legacy rig deal refuses tampered bundle, unpinned Listing, and missing CREATE proof", async (t) => {
   await t.test("tampered bundle", async (sub) => {
     const jobId = "rig-legacy-tampered";
-    const listed = makeLegacyListing({ pinVersion, chainIdentity });
-    const { agreement, bundle } = makeLegacyDeal(jobId, listed.contentHash);
+    const current = await vector(jobId);
+    const { agreement, bundle } = makeLegacyDeal(jobId, contentHash(current.listing), true);
     mockDealFetch(sub, {
       jobId,
       bundle: { ...bundle, outcome: "failed-perm" },
       agreement,
-      listing: listed.raw,
-      rigAnchor: { owner: sellerOwner, programName, storageAddress: listingLocator },
+      listing: current.listing,
+      rigAnchor: currentCreateAnchor(current.listing, true),
     });
     await withBrowserMode(true, async () => {
       const verdict = await verifyDeal(buyerBundleLocator, buyer, seller);
@@ -305,7 +309,7 @@ test("legacy rig deal refuses tampered bundle, unpinned Listing, and missing CRE
   await t.test("missing CREATE proof on current Listing", async (sub) => {
     const jobId = "rig-legacy-no-create";
     const current = await vector(jobId);
-    const { agreement, bundle } = makeLegacyDeal(jobId, contentHash(current.listing));
+    const { agreement, bundle } = makeLegacyDeal(jobId, contentHash(current.listing), true);
     mockDealFetch(sub, {
       jobId,
       bundle,
@@ -321,21 +325,53 @@ test("legacy rig deal refuses tampered bundle, unpinned Listing, and missing CRE
     });
   });
 
-  await t.test("conflicting copy role", async (sub) => {
-    const jobId = "rig-legacy-bad-role";
-    const listed = makeLegacyListing({ pinVersion, chainIdentity });
-    const { agreement, bundle } = makeLegacyDeal(jobId, listed.contentHash);
+  await t.test("signed-pin current Listing without CREATE proof or networkBinding", async (sub) => {
+    const jobId = "rig-legacy-signed-pin-no-create";
+    const current = await vector(jobId);
+    const pinnedScope: Obj = { ...stripSignature(current.listing), pinVersion, chainIdentity };
+    const pinnedHash = contentHash(pinnedScope);
+    const pinnedListing: Obj = {
+      ...pinnedScope,
+      signature: {
+        algorithm: "ed25519",
+        signer: seller,
+        value: Buffer.from(
+          ed25519Sign(Buffer.from(`dacs-listing:v1:${pinnedHash}`, "utf8"), privateKeyFromSeed(seeds[1])),
+        ).toString("base64url"),
+      },
+    };
+    const { agreement, bundle } = makeLegacyDeal(jobId, pinnedHash, true);
     mockDealFetch(sub, {
       jobId,
-      bundle: { ...bundle, anchoredByRole: "seller" },
+      bundle,
       agreement,
-      listing: listed.raw,
+      listing: pinnedListing,
       rigAnchor: { owner: sellerOwner, programName, storageAddress: listingLocator },
     });
     await withBrowserMode(true, async () => {
       const verdict = await verifyDeal(buyerBundleLocator, buyer, seller);
       assert.equal(verdict.verdict, "fail");
       assert.equal(verdict.ok, false);
+      assert.equal(verdict.commitment, undefined);
+    });
+  });
+
+  await t.test("conflicting copy role", async (sub) => {
+    const jobId = "rig-legacy-bad-role";
+    const current = await vector(jobId);
+    const { agreement, bundle } = makeLegacyDeal(jobId, contentHash(current.listing), true);
+    mockDealFetch(sub, {
+      jobId,
+      bundle: { ...bundle, anchoredByRole: "seller" },
+      agreement,
+      listing: current.listing,
+      rigAnchor: currentCreateAnchor(current.listing, true),
+    });
+    await withBrowserMode(true, async () => {
+      const verdict = await verifyDeal(buyerBundleLocator, buyer, seller);
+      assert.equal(verdict.verdict, "fail");
+      assert.equal(verdict.ok, false);
+      assert.match(verdict.reason ?? "", /anchoredByRole/);
     });
   });
 });
