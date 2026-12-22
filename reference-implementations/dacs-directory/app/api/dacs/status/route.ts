@@ -9,6 +9,7 @@ import { storageResponseJson } from "@/src/catalog/artifactLimits";
  */
 
 import { catalogScanProgress } from "@/src/catalog/freshness";
+import { listStatus, scanLimitReason } from "@/src/catalog/listState";
 import { NextRequest } from "next/server";
 import { indexerDiagnostics, loadCatalog, loadScanState } from "@/src/catalog/store";
 import {
@@ -65,6 +66,8 @@ export async function GET(req: NextRequest) {
     : undefined;
   const cursorProgress = cursorProgressDiagnostics(scan, settled, Date.now(), undefined, finalAfter);
   return directoryJson({
+    ...listStatus(chainLatestTx),
+    lastRunReason: scanLimitReason(),
     generatedAt: catalog.generatedAt,
     scanProgress: catalogScanProgress(catalog),
     legacyVetUnsupportedDeals: catalog.sellers.reduce((count, seller) => count + (seller.deals ?? []).filter(

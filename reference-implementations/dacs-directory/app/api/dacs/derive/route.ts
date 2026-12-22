@@ -11,6 +11,7 @@ import { readAnchorRecord } from "@/src/catalog/chain";
 import { loadCatalog } from "@/src/catalog/store";
 import { verifyIndexedListing } from "@/src/catalog/indexedListing";
 import { listingTitle, ownerClaim } from "@/src/catalog/listingVerification";
+import { otherNetworkRefusal } from "@/src/catalog/listState";
 
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
@@ -19,6 +20,8 @@ export async function GET(req: NextRequest) {
   if (!claim || !serviceId) {
     return directoryJson({ error: "need ?claim=&serviceId=" }, { status: 400 });
   }
+  const refusal = otherNetworkRefusal();
+  if (refusal) return refusal;
   const summary = loadCatalog().sellers
     .find((s) => s.primaryClaim === claim)
     ?.listings.find((l) => l.listingId === serviceId);

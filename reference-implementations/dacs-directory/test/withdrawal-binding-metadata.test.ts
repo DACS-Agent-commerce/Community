@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,7 +78,7 @@ test("verified withdrawal bindings survive incomplete discovery metadata without
     let markerReads = 0;
     const tampered = name === "tampered marker control";
     globalThis.fetch = async (input, init) => {
-      if (init?.body) return Response.json({ result: 200, response: [] });
+      if (init?.body) return quietNodeAnswer(init.body);
       const isMarker = String(input).endsWith(at(2));
       if (isMarker) {
         markerReads++;

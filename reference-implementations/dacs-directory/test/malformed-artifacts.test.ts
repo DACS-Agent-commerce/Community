@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { AGREEMENT_GENERATED_AT, SELF_SIGNED_DELIVERABLE, agreementParty, deliverableRefFor } from "./fixtures/agreement-fields.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,8 +101,7 @@ globalThis.fetch = async (input, init) => {
       { headers: { "content-type": "application/json" } },
     );
   }
-  const call = JSON.parse(String(init?.body)).params?.[0];
-  return Response.json({ result: 200, response: call?.message === "getTransactions" && call.data?.start === "latest" ? transactions : [] });
+  return quietNodeAnswer(init?.body, transactions);
 };
 function chain(programs: Record<string, StoredProgram>, referenced: string[] = []) {
   storage = programs;

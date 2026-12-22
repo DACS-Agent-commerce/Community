@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { onPinnedChain } from './fixtures/pinned-node.js';
+import { onPinnedChain, quietNodeAnswer } from './fixtures/pinned-node.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,7 +32,7 @@ const { activeOffer } = await import('../src/catalog/discovery.js');
 test.after(() => rmSync(directory, { recursive: true, force: true }));
 test('v3 completed source revalidation is not blocked by an unrelated failed domain', async () => {
     const original = globalThis.fetch;
-    globalThis.fetch = async (_input, init) => init?.body ? Response.json({ result: 200, response: [] }) : Response.json(fixture);
+    globalThis.fetch = async (_input, init) => init?.body ? quietNodeAnswer(init.body) : Response.json(fixture);
     try {
         await reindexAll({ nodeDeployment: onPinnedChain, log: () => { }, resolveIdentities: async () => { throw new Error('offline'); },
             crawlWellKnown: async () => ({ agents: [{ domain: 'https://legacy.example', seller: legacySeller, listingAnchors: [], activeListingAnchors: [], contentHashes: {}, revocations: [], bundleBindings: [], withdrawalAuthenticated: true, withdrawalHashes: [legacyHash], incompleteWithdrawalHashes: [], withdrawalIndex: { generatedAt: 2, hash: 'f'.repeat(64) } }], errors: [{ domain: 'https://broken.example', error: 'unrelated public domain offline' }] }) });

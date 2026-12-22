@@ -7,7 +7,7 @@ import { NextRequest } from "next/server";
 import { contentHash } from "../src/catalog/canonical.js";
 import { ed25519Sign, privateKeyFromSeed, publicKeyFromSeed, rawPublicKey } from "@kynesyslabs/dacs/crypto";
 import { logicalBundleAddress } from "../src/catalog/bundleBinding.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 // The bundle route serves the stored bindings without re-verifying them, so every writer into that
 // store must refuse a binding that fails BB-4: the registration route, the reindex (registrations and
@@ -58,8 +58,7 @@ test("reindex drops a binding that fails BB-4 from registrations and from the pe
   globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     assert.ok(!path.startsWith("/storage-program/"), "no program is read");
-    const call = JSON.parse(String(init?.body)).params?.[0];
-    return Response.json({ result: 200, response: call?.message === "getTransactions" ? [] : null });
+    return quietNodeAnswer(init?.body);
   };
   store.saveScanState({ schemaVersion: 10, lastSeenTxId: 0, listings: {}, deals: {},
     bundleBindings: { [stateJob]: [valid(stateJob), ...refused(stateJob)] as never } });

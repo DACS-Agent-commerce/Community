@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { onPinnedChain } from './fixtures/pinned-node.js';
+import { onPinnedChain, quietNodeAnswer } from './fixtures/pinned-node.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +34,7 @@ const {activeOffer} = await import('../src/catalog/discovery.js');
 test.after(() => rmSync(directory,{recursive:true,force:true}));
 test('v2 authenticated incomplete source survives upgrade when discovery is unavailable', async () => {
  const original = globalThis.fetch;
- globalThis.fetch = async (_input, init) => init?.body ? Response.json({result:200,response:[]}) : Response.json(fixture);
+ globalThis.fetch = async (_input, init) => init?.body ? quietNodeAnswer(init.body) : Response.json(fixture);
  try {
   assert.equal(store.hasIncompleteWellKnownWithdrawal(claim,hash),true,'source-only holds survive import');
   assert.deepEqual(store.loadCatalog().sellers[0].listings.map(l=>l.contentHash),['b'.repeat(64)],'only affected active cached rows are withheld');

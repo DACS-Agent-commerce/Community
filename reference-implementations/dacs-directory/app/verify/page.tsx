@@ -27,11 +27,11 @@ export default function VerifyPage() {
       if (!address.startsWith("stor-")) {
         const o = await fetch(`/api/dacs/deal-owners?jobId=${encodeURIComponent(address)}`).then((r) => r.json());
         if (o?.buyerBundleRef) address = o.buyerBundleRef;
-        else throw new Error("that's not a storage address, and no deal in the catalog has that id");
+        else throw new Error(o?.listMessage ?? "that's not a storage address, and no deal in the catalog has that id");
       }
       const res = await fetch(`/api/dacs/artifact?ref=${encodeURIComponent(address)}`);
-      const { value } = (await res.json()) as { value: Record<string, unknown> | null };
-      if (!value) throw new Error("nothing anchored at that address");
+      const { value, listMessage } = (await res.json()) as { value: Record<string, unknown> | null; listMessage?: string };
+      if (!value) throw new Error(listMessage ?? "nothing anchored at that address");
       const jobId = value["jobId"] as string | undefined;
       const outcome = value["outcome"] as string | undefined;
 

@@ -1,6 +1,7 @@
 import { directoryJson } from "@/src/catalog/networkResponse";
 import { NextRequest } from "next/server";
 import { contentHash } from "@/src/catalog/canonical";
+import { listNotice } from "@/src/catalog/listState";
 import { keysetPage, parseBindingPage } from "@/src/catalog/pagination";
 import { loadScanState } from "@/src/catalog/store";
 
@@ -34,9 +35,10 @@ export async function GET(
   const stored = loadScanState().bundleBindings;
   const candidates = stored && Object.prototype.hasOwnProperty.call(stored, jobId) ? stored[jobId] ?? [] : [];
   // A plain request serves the stored bindings as they are: no hashing, no sorting, order unspecified.
-  if (page.limit === undefined && page.after === undefined) return directoryJson({ bindings: candidates });
+  const notice = listNotice();
+  if (page.limit === undefined && page.after === undefined) return directoryJson({ ...notice, bindings: candidates });
   const byContentHash = new Map(candidates.map((binding) => [contentHash(binding), binding]));
   const { values, next } = keysetPage([...byContentHash].map(([key, value]) => ({ key, value })), page);
-  if (page.limit === undefined) return directoryJson({ bindings: values });
-  return directoryJson({ bindings: values, total: byContentHash.size, cursor: next });
+  if (page.limit === undefined) return directoryJson({ ...notice, bindings: values });
+  return directoryJson({ ...notice, bindings: values, total: byContentHash.size, cursor: next });
 }

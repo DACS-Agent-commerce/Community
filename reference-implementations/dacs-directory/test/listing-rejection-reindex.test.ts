@@ -18,7 +18,7 @@ import {
 import { crawlDomain, wellKnownWithdrawalMessage, type WellKnownAgent } from "../src/catalog/wellknown.js";
 import { sha256Hex } from "../src/catalog/canonical.js";
 import { dids, maps, seeds, sign, vector } from "./fixtures/current-evidence.js";
-import { pinnedNodeAnswer } from "./fixtures/pinned-node.js";
+import { quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 const owner = `0x${dids[1].slice(-64)}`;
 const foreignOwner = `0x${"f".repeat(64)}`;
@@ -99,7 +99,7 @@ async function withChainFetch<T>(run: () => Promise<T>, { anchorOwner = owner, u
   const originalFetch = globalThis.fetch;
   // No deployment is injected: reindexAll and index-now read the pinned chain from this node.
   globalThis.fetch = async (input, init) => {
-    if (init?.body) return pinnedNodeAnswer(init.body) ?? Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     const at = String(input).split("/").pop() ?? "";
     if (at === crashAt) {
       // A crash inside the read, which the reader's own error handling never sees.
@@ -137,12 +137,12 @@ const freshProcess = (body: string, input: Record<string, unknown>) => spawnSync
   import { POST as indexNow } from "./app/api/dacs/index-now/route.ts";
   import { reindexAll } from "./src/catalog/reindexCore.ts";
   import { indexerDiagnostics } from "./src/catalog/store.ts";
-  import { pinnedNodeAnswer } from "./test/fixtures/pinned-node.ts";
+  import { quietNodeAnswer } from "./test/fixtures/pinned-node.ts";
   const input = JSON.parse(readFileSync(0, "utf8"));
   const notice = () => indexerDiagnostics().listingRejectionDiagnostics.items.find((item) => item.locator === input.anchor);
   const indexNowFor = async () => (await indexNow(new NextRequest("https://directory.example/api/dacs/index-now",
     { method: "POST", body: JSON.stringify({ claim: input.seller }) }))).json();
-  const serve = async (url, init) => init?.body ? pinnedNodeAnswer(init.body) ?? Response.json({ result: 200, response: [] })
+  const serve = async (url, init) => init?.body ? quietNodeAnswer(init.body)
     : String(url).endsWith(input.anchor) ? Response.json({ success: true, owner: input.owner, data: input.listing })
     : new Response(null, { status: 404 });
   globalThis.fetch = serve;

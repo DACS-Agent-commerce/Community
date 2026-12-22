@@ -176,10 +176,20 @@ function expectedArtifacts(verification: BundleVerification): ExpectedArtifact[]
 export const OLDER_FORMAT_HTTP_SELLER =
   "This older deal format can't be checked for a Listing with a private http seller address.";
 
+const LISTING_PIN_FIELDS = ["listingId", "version", "contentHash"];
+
+/** Whether an agreement's Listing pin has the three pin fields, no other, and the same values as the bundle's `pin`. */
+function sameListingPin(value: unknown, pin: Record<string, unknown>): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const fields = value as Record<string, unknown>;
+  return Object.keys(fields).length === LISTING_PIN_FIELDS.length &&
+    LISTING_PIN_FIELDS.every((field) => Object.hasOwn(fields, field) && fields[field] === pin[field]);
+}
+
 /**
- * True when an older-format `bundle` pins `listing`, the Listing passes every check, and its seller address
- * is http. Only a signed rig profile approves such an address, and the SDK reader of this format would call
- * the Listing malformed. Any other fault gives false, so that reader reports it.
+ * True when an older-format `bundle` and its agreement pin `listing` alike, the Listing passes every check, and
+ * its seller address is http. Only a signed rig profile approves such an address, and the SDK reader of this
+ * format would call the Listing malformed. Any other fault gives false, so that reader reports it.
  */
 export async function olderFormatCannotCheck(
   listing: ListingReference,
@@ -189,9 +199,9 @@ export async function olderFormatCannotCheck(
   const seller = listing.raw.seller as { publicEndpoint?: unknown } | null | undefined;
   if (!listingSellerEndpoint(seller?.publicEndpoint)?.startsWith("http:")) return false;
   const agreement = artifacts.find((artifact) => artifact.kind === "dacs-3-agreement")?.raw;
-  const verified = agreement?.dacsSdkListingPin === undefined ? null : await verifyReferencedListing(listing);
+  const pin = { ...bundle?.listingRef as Record<string, unknown> | undefined };
+  const verified = sameListingPin(agreement?.dacsSdkListingPin, pin) ? await verifyReferencedListing(listing) : null;
   if (!verified || !bundle) return false;
-  const pin = { ...bundle.listingRef as Record<string, unknown> };
   const parties = bundle.parties as Array<{ role: string; primaryClaim: string }>;
   return pin.contentHash === verified.contentHash && exactListingTuple(pin, listing.raw) &&
     parties.some((party) => party.role === "seller" &&

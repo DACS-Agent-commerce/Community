@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,7 +77,7 @@ test("unsigned incomplete withdrawal rows cannot introduce active offers", async
       ? [{ domain: "seller.example", error: "listings.json has conflicting content hashes for the same anchor" }] : []);
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
-      if (init?.body) return Response.json({ result: 200, response: [] });
+      if (init?.body) return quietNodeAnswer(init.body);
       if (String(input).endsWith(at(2))) {
         if (name === "unread marker") return Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
         return Response.json({ success: true, owner: `0x${key}`, data: name === "tampered marker" ? { ...marker, revokedAt: 2 } : marker });

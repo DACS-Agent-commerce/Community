@@ -4,7 +4,9 @@ import { notFound } from "next/navigation";
 import CounterpartyEvidenceRunner from "@/src/components/CounterpartyEvidenceRunner";
 import CopyText from "@/src/components/CopyText";
 import { deliveryLabel, pricingModelLabel, publishedPriceLabel, railLabel, tierMeta } from "@/src/components/labels";
+import ListNotice from "@/src/components/ListNotice";
 import { inspectServicePath } from "@/src/catalog/inspection";
+import { listNotice } from "@/src/catalog/listState";
 import { isCounterpartyEvidenceDemoListing } from "@/src/catalog/counterpartyEvidence";
 import { activeOffer, sellerIdentity } from "@/src/catalog/discovery";
 import { loadCatalog } from "@/src/catalog/store";
@@ -53,6 +55,8 @@ function findService(sellerClaim: string, listingId: string, version: string) {
 export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
   const { seller, listingId, version } = await params;
   const found = findService(seller, listingId, version);
+  const notice = listNotice();
+  if (notice) return { title: found?.listing.offering.title ?? "Service", description: notice.listMessage };
   if (!found) return { title: "Service not found" };
   const path = `/service/${encodeURIComponent(found.seller.primaryClaim)}/${encodeURIComponent(found.listing.listingId)}/${found.listing.version}`;
   return {
@@ -68,6 +72,14 @@ export async function generateMetadata({ params }: { params: Promise<Params> }):
 export default async function ServicePage({ params }: { params: Promise<Params> }) {
   const { seller: sellerClaim, listingId, version } = await params;
   const found = findService(sellerClaim, listingId, version);
+  const notice = listNotice();
+  if (notice) return (
+    <>
+      <p className="meta"><Link href="/discover">← discover services</Link></p>
+      <h1 className="h1">{found?.listing.offering.title ?? "Service"}</h1>
+      <ListNotice message={notice.listMessage} sellers={found ? [{ ...found.seller, listings: [found.listing], deals: [] }] : []} />
+    </>
+  );
   if (!found) notFound();
   const { seller, listing } = found;
   const evidence = directoryEvidenceState(listing, seller);

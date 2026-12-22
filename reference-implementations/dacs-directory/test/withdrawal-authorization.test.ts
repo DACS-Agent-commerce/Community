@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +45,7 @@ test("withdrawal authority gates hold valid independently registered offers unti
   const original = globalThis.fetch;
   const previousPins = process.env.DACS_WITHDRAWAL_SOURCE_PINS;
   process.env.DACS_WITHDRAWAL_SOURCE_PINS = JSON.stringify({ [domain]: seller });
-  globalThis.fetch = async (input, init) => init?.body ? Response.json({ result: 200, response: [] })
+  globalThis.fetch = async (input, init) => init?.body ? quietNodeAnswer(init.body)
     : String(input).endsWith(fixture.storageAddress) ? Response.json(fixture)
       : Response.json({ success: true, owner: fixture.owner, data: {} });
   store.saveRegistrations([{ primaryClaim: seller, displayName: "Service", listingAnchors: [fixture.storageAddress], deals: [] }]);

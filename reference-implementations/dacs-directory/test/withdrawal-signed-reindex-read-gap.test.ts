@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { onPinnedChain } from './fixtures/pinned-node.js';
+import { onPinnedChain, quietNodeAnswer } from './fixtures/pinned-node.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,7 +57,7 @@ test('full reindex: exhausted discovery retries cannot erase an authenticated wi
   const oldFetch = globalThis.fetch;
   let listingReads = 0;
   globalThis.fetch = async (input, init) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     const isMarker = new URL(String(input)).pathname.endsWith(at(2));
     if (!isMarker && ++listingReads <= 2) return Response.json({ success: false }, { status: 503 });
     return Response.json({ success: true, owner: `0x${key}`, data: isMarker ? marker : listing });

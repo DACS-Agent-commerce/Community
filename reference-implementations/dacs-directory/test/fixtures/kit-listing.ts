@@ -14,7 +14,8 @@
  */
 import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { ed25519Sign, privateKeyFromSeed, publicKeyFromSeed, rawPublicKey } from "@kynesyslabs/dacs/crypto";
-import { PINNED_DEMOS_CHAIN_IDENTITY, PINNED_DEMOS_NODE_BUILDS } from "../../src/catalog/nodeDeployment.js";
+import { PINNED_DEMOS_CHAIN_IDENTITY } from "../../src/catalog/nodeDeployment.js";
+import { pinnedNodeAnswer, quietNodeAnswer } from "./pinned-node.js";
 
 export type Artifact = Record<string, unknown>;
 
@@ -134,18 +135,6 @@ export class FixtureNode {
         ? Response.json({ success: true, owner: program.owner, programName: "opaque", data: program.data })
         : Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
     }
-    const call = (JSON.parse(String(init?.body ?? "{}")) as { params?: Array<{ message?: string; data?: { blockNumber?: number } }> }).params?.[0];
-    if (call?.message === "getNetworkInfo") {
-      return Response.json({ result: 200, response: { nodeVersion: { commit: PINNED_DEMOS_NODE_BUILDS[0], dirty: false } } });
-    }
-    // Deployed nodes answer block zero with an error; block one names the chain.
-    if (call?.message === "getBlockByNumber" && call.data?.blockNumber === 0) return Response.json({ result: 400, response: "error" });
-    if (call?.message === "getBlockByNumber" && call.data?.blockNumber === 1) {
-      return Response.json({
-        result: 200,
-        response: { id: 2, number: 1, status: "confirmed", hash: "12".repeat(32), content: { previousHash: this.chainIdentity, timestamp: 1 } },
-      });
-    }
-    return Response.json({ result: 200, response: [] });
+    return pinnedNodeAnswer(init?.body, this.chainIdentity) ?? quietNodeAnswer(init?.body);
   };
 }

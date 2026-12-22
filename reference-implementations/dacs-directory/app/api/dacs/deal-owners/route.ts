@@ -3,6 +3,7 @@ import { directoryJson } from "@/src/catalog/networkResponse";
  *  (used when a bundle copy doesn't name the buyer, e.g. seller-anchored copies). */
 import { NextRequest } from "next/server";
 import { canonicalDemosAgentClaim } from "@/src/catalog/claimRef";
+import { otherNetworkRefusal } from "@/src/catalog/listState";
 import { ownArray } from "@/src/catalog/scanState";
 import { artifactOwner, canonicalProgramOwner, loadCatalog, loadScanState } from "@/src/catalog/store";
 import type { RegisteredDeal } from "@/src/catalog/types";
@@ -25,6 +26,8 @@ const sellerRef = (deal: RegisteredDeal) => deal.owners.seller ? deal.sellerBund
 export async function GET(req: NextRequest) {
   const jobId = req.nextUrl.searchParams.get("jobId")?.trim();
   if (!jobId) return directoryJson({ error: "need ?jobId=" }, { status: 400 });
+  const refusal = otherNetworkRefusal();
+  if (refusal) return refusal;
   const bundleRef = req.nextUrl.searchParams.get("bundleRef")?.trim() || undefined;
   const state = loadScanState();
   const bindings = ownArray(state.bundleBindings, jobId);

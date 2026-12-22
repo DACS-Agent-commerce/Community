@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,7 +36,7 @@ test("standard unsigned indexes introduce independently verified offers without 
   assert.equal(agent.withdrawalAuthenticated, false);
   const original = globalThis.fetch;
   globalThis.fetch = async (_input, init) => init?.body
-    ? Response.json({ result: 200, response: [] }) : Response.json(fixture);
+    ? quietNodeAnswer(init.body) : Response.json(fixture);
   try {
     store.saveRegistrations([]); store.saveDomains(["seller.example"]);
     const run = () => reindexAll({ nodeDeployment: onPinnedChain, log: () => {}, resolveIdentities: async () => { throw new Error("offline"); },

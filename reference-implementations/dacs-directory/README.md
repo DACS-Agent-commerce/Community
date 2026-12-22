@@ -195,7 +195,7 @@ Changing either the revision or patch requires rebuilding and updating `SDK_DIST
 | `DACS_DIRECTORY_NETWORK` | `deploy/testnet` | Must be `testnet`; `npm run check:testnet` refuses any other value before the units start |
 | `DACS_SDK_GITHUB_TOKEN` | No | Optional fine-grained, read-only token that only authenticates the build's clone of the pinned SDK; the SDK repository is public |
 | `DACS_DIRECTORY_DATA` | No | Writable directory for the SQLite repository and legacy JSON migration inputs |
-| `DACS_SCAN_MAX_TXS` | No | Maximum transactions scanned per pass; defaults to `100000` and fails closed if insufficient |
+| `DACS_SCAN_MAX_TXS` | No | Maximum transactions scanned per pass; defaults to `100000` and fails closed if insufficient. A full read of history needs a larger value once history is longer; see [chain scanning](#discovery--three-channels) |
 | `DACS_SCAN_FINALITY_DEPTH` | No | Newest transaction count held back before indexing; defaults to `2` |
 | `DACS_SCAN_FINALITY_SECONDS` | No | Seconds the Directory must have seen the same newest transaction id, measured by its own clock, before that transaction and those below it are indexed even though they are not yet `DACS_SCAN_FINALITY_DEPTH` deep, so the last transactions of a quiet chain do not wait for new traffic. The first sighting of the newest id is saved with the scan state, so the count continues across indexing passes and restarts; a new newest id restarts it, a saved time that is unreadable or in the future counts as just seen, and a transaction's own timestamp is not used. An id missing from the newest transactions read from the node is not indexed early. A positive integer, defaults to `300` |
 | `DACS_SCAN_REPLAY_DEPTH` | No | Overlap of already-scanned transactions (behind the held-back depth) replayed on every pass; defaults to `2` |
@@ -295,6 +295,29 @@ Catalog responses include validators, cache policy, and typed `Link` headers. Hu
 service and seller pages expose canonical URLs and JSON alternates, while the dynamic
 sitemap includes the currently indexed catalog.
 
+`GET /api/dacs/status` names the state of the list in `listState`, and `listMessage` is the text the
+pages show for it:
+
+| `listState` | Meaning | `listMessage` |
+|---|---|---|
+| `in-sync` | The last pass was complete and reached the newest transaction | in sync with chain |
+| `behind` | The last pass was complete and newer transactions wait | N txs behind chain |
+| `tip-unknown` | The newest transaction cannot be read now | chain tip unknown · synced to tx N |
+| `update-failed` | The last pass failed, or the newest transaction is below the saved position | Last updated at \<time>. |
+| `out-of-date` | No pass was complete for 30 minutes, whatever the reason | Last updated at \<time>. |
+| `network-reset` | The network was reset and the list is hidden until the next complete pass | The network was reset. The index is being rebuilt. |
+| `other-network` | The node serves another network than the configured one | The network has changed. This list is from the previous network, last updated at \<time>. |
+| `not-indexed` | No pass has completed yet | (empty) |
+
+While the state is `other-network` the list stays readable, but nothing in it is checked.
+Pages show no verified mark and no step that prepares or checks a purchase. Listing, seller,
+bundle and lookup answers carry `listState` and `listMessage`, call no seller, Listing or deal
+verified, and leave out the `status` of a Listing that would be `active`. Requests for one
+signed Listing, an artifact, a derived address, an inspection, the owners of a deal or a
+seller's well-known files answer 409 with the same two fields and `no-store`. The sitemap
+leaves sellers and Listings out. The stored values do not change: the next complete pass on
+the configured network shows them again.
+
 `GET /api/dacs/status` also exposes a bounded, public-safe view of active exhausted
 storage reads. Pass `locator=stor-...` to diagnose one exact reference and
 `deadLetterLimit=1..100` to bound the recent list. An `unclassified-storage` result
@@ -382,8 +405,27 @@ current SDK seller runtime.
    scanner/schema and readiness. Index-now requires that completed replay; it cannot finish one.
    A known replacement is rechecked, then atomically clears foreign catalog, discoveries,
    artifacts, rejections and retained revocations, resets progress and binds the target chain.
-   Same-chain tip regression resets progress and derived rows while retaining the earlier catalog.
-   A replay exceeding `DACS_SCAN_MAX_TXS` publishes nothing; raise the cap to cover history.
+   A position is saved together with the number and hash of the block it rests on and the hash of
+   block 1. Reindex and index-now read that block again before they change anything. Another hash
+   means that the network was reset, even when the node serves the same chain identity. So does a
+   missing block when block 1 has another hash or the newest transaction is already past that block,
+   and so does a newest transaction far below the position in two passes. A node that is only behind,
+   or a block that cannot be read, fails the pass and clears nothing.
+   A reset hides the list at once, resets progress and derived rows, and starts reading from the
+   first transaction. The list returns with the next complete pass, never half read. After a reset on
+   the same chain identity the earlier catalog stays stored for the writers only, so verified
+   withdrawals keep holding.
+   An index saved without such a block reads history once from the start. That is not a reset: the
+   list stays public and unchanged until that pass completes.
+   An empty page of transactions before the start of the scan fails the pass. A failed page is not
+   asked for again, so the next pass starts that read from the beginning.
+   An ordinary pass counts only new transactions, so it goes on working when history is longer than
+   `DACS_SCAN_MAX_TXS` (84,999 transactions were counted on 2026-12-22, against a default of 100,000).
+   A pass that must read all history publishes nothing then, and every retry fails the same way until
+   the setting is raised: the first pass over an index saved without a block, a pass after a reset,
+   and a pass after an ordinary one that failed partway. Meanwhile the list stays with "Last updated
+   at <time>.", or stays hidden after a reset, and `GET /api/dacs/status` names the setting in
+   `lastRunReason`.
    Provisional node-derived writes are journaled until the final chain check and publication.
    Refusal, failed storage or process death reverts those writes; a restarted writer recovers
    the journal before its gate. Durable chain provenance and readiness invalidation stay outside

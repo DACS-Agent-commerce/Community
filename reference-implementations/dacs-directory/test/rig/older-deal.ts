@@ -78,10 +78,14 @@ async function inBrowser<T>(check: () => Promise<T>): Promise<T> {
   try { return await check(); } finally { Reflect.deleteProperty(globalThis, "window"); }
 }
 
-interface DealOptions { pinned?: boolean; seller?: number; listingRef?: Obj; bundle?: Obj; tamper?: Obj }
+interface DealOptions {
+  /** The agreement's Listing pin, made from the bundle's; the same pin by default, and none for undefined. */
+  agreementPin?: (pin: Obj) => unknown;
+  seller?: number; listingRef?: Obj; bundle?: Obj; tamper?: Obj;
+}
 
 /** Store an older-format deal for `listing`, signed by both parties, and read it with both readers. */
-async function readDeal(listing: Obj, { pinned = true, seller = 1, listingRef, bundle, tamper }: DealOptions = {}) {
+async function readDeal(listing: Obj, { agreementPin = (pin) => pin, seller = 1, listingRef, bundle, tamper }: DealOptions = {}) {
   history = new CreateHistory(deriveStorageAddress);
   handedOver = [];
   store.resetCatalogChain(chainIdentity, true, null);
@@ -91,7 +95,7 @@ async function readDeal(listing: Obj, { pinned = true, seller = 1, listingRef, b
     ({ party: dids[index], algorithm: "ed25519", value: signers[index].sign(separator, legacyListingHash(scope)) }));
   const agreementScope: Obj = {
     jobId, pattern: "fixed-price", buyer: dids[0], seller: dids[seller], listingRef: address,
-    ...(pinned && { dacsSdkListingPin: pin }),
+    ...(agreementPin(pin) !== undefined && { dacsSdkListingPin: agreementPin(pin) }),
     price: { amount: "1", asset: "DEM", decimals: 18, rail: "pay-dem" },
     delivery: { phase: "deliver-attested-payload", format: "application/json" }, expiresAt: "2099-01-01T00:00:00.000Z",
   };
@@ -192,7 +196,16 @@ const otherFailures: Array<[string, () => Promise<{ listing: Obj; options?: Deal
   ["another seller's Listing", async () => ({ listing: await listingWith(httpOrigin), options: { seller: 2 },
     reason: "bundle parties do not match the expected buyer/seller" })],
   ["an agreement that does not pin a current Listing", async () =>
-    ({ listing: await listingWith(httpOrigin), options: { pinned: false } })],
+    ({ listing: await listingWith(httpOrigin), options: { agreementPin: () => undefined } })],
+  ["a null Listing pin in the agreement", async () =>
+    ({ listing: await listingWith(httpOrigin), options: { agreementPin: () => null } })],
+  ["one more field in the agreement's Listing pin", async () =>
+    ({ listing: await listingWith(httpOrigin), options: { agreementPin: (pin) => ({ ...pin, note: "extra" }) } })],
+  ["a malformed hash in the agreement's Listing pin", async () =>
+    ({ listing: await listingWith(httpOrigin), options: { agreementPin: (pin) => ({ ...pin, contentHash: "c" }) } })],
+  ["another hash in the agreement's Listing pin than in the bundle's", async () =>
+    ({ listing: await listingWith(httpOrigin), options: { agreementPin: (pin) => ({ ...pin, contentHash: "c".repeat(64) }) },
+      verdict: "hash-mismatch" })],
   ["a changed bundle", async () => ({ listing: await listingWith(httpOrigin), options: { tamper: { outcome: "failed-perm" } },
     reason: "required buyer/seller signatures are missing or invalid", verdict: "unsupported" })],
   ["missing settlement evidence", async () => ({ listing: await listingWith(httpOrigin),

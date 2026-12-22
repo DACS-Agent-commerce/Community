@@ -15,7 +15,7 @@ const MAX_CAUSE_TEXT = 200;
  * NODE_TRANSPORT, GENESIS_UNREADABLE or WRONG_CHAIN), then bounded text.
  */
 export type ServedCatalogChain =
-  | { ok: true; chainIdentity: string; warning: string | null }
+  | { ok: true; chainIdentity: string; firstBlockHash?: string; warning: string | null }
   | { ok: false; status: 503 | 409; cause: string };
 
 const causeText = (text: string) => text.replace(/[^\x20-\x7e]/g, "?").slice(0, MAX_CAUSE_TEXT);
@@ -38,7 +38,8 @@ export async function servedCatalogChain(read: typeof catalogNodeDeployment = ca
   try {
     const deployment = await read();
     if (!deployment.ok) return { ok: false, status: 409, cause: `WRONG_CHAIN: ${causeText(deployment.reason)}` };
-    return { ok: true, chainIdentity: deployment.chainIdentity, warning: deployment.warning };
+    const { chainIdentity, firstBlockHash, warning } = deployment;
+    return { ok: true, chainIdentity, ...(firstBlockHash && { firstBlockHash }), warning };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, status: 503, cause: `${unreadableCode(error)}: ${causeText(message)}` };
@@ -62,4 +63,4 @@ export async function servedChainUnchanged(
 /** True only when a complete pass on this chain, at the current schema, produced the scan state and catalog. */
 export const scanStateCurrent = (state: ScanState, chainIdentity: string, control: CatalogChain | null): boolean =>
   control?.evidenceChain === chainIdentity && control.readySchema === SCAN_STATE_SCHEMA_VERSION &&
-  state.schemaVersion === SCAN_STATE_SCHEMA_VERSION;
+  state.schemaVersion === SCAN_STATE_SCHEMA_VERSION && state.chainBlock !== undefined;

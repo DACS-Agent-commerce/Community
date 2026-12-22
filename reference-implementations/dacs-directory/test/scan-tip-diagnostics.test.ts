@@ -15,7 +15,7 @@ import { chainResetRequired } from "../src/catalog/chainContinuity.js";
 import { GET as status } from "../app/api/dacs/status/route.js";
 import { CatalogStatusView, type Status } from "../src/components/CatalogStatus.js";
 import { seedScanState } from "./fixtures/chain-state.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, pinnedNodeAnswer, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "../src/catalog/nodeDeployment.js";
 
 const { renderToStaticMarkup } = createRequire(import.meta.url)("react-dom/server") as {
@@ -25,7 +25,10 @@ Object.assign(globalThis, { React });
 process.env.DACS_SCAN_FINALITY_DEPTH = "2";
 const options = { nodeDeployment: onPinnedChain, crawlWellKnown: async () => ({ agents: [], errors: [] }), log: () => {} };
 const reply = (response: unknown) => Response.json({ result: 200, response });
-const five = [{ id: 5 }, { id: 4 }, { id: 3 }, { id: 2 }, { id: 1 }];
+const five = [5, 4, 3, 2, 1].map((id) => ({ id, blockNumber: id }));
+/** The pinned node with a transaction history it answers with an empty page. */
+const emptyPages = async (_input: unknown, init?: RequestInit) => pinnedNodeAnswer(init?.body) ?? reply([]);
+const EMPTY_PAGE = /the node answered an empty page of transactions from latest, before the start of the scan/;
 function seed(cursor: number, lastChainTip?: number | null) {
   seedScanState({ schemaVersion: SCAN_STATE_SCHEMA_VERSION, chainIdentity: PINNED_DEMOS_CHAIN_IDENTITY,
     lastSeenTxId: cursor, ...(lastChainTip === undefined ? {} : { lastChainTip }), listings: {}, deals: {} });
@@ -41,13 +44,14 @@ function savedTip(): number | null | undefined {
 }
 const statusBody = async () => (await status(new NextRequest("https://directory.example/api/dacs/status"))).json();
 
-test("an empty scan never reports its start cursor as an observed tip", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => reply([]));
+test("an empty scan is not complete and never reports its start cursor as an observed tip", async (t) => {
+  t.mock.method(globalThis, "fetch", emptyPages);
   const scan = await scanChain(null, { sinceTxId: 77 });
   assert.equal(scan.chainTip, null);
   assert.equal(scan.observedTip, null);
   assert.equal(scan.highestTxId, 77);
-  assert.equal(scan.complete, true);
+  assert.equal(scan.complete, false);
+  assert.match(String(scan.scanError), EMPTY_PAGE);
 });
 
 test("invalid or absent numeric tips stay unknown", async (t) => {
@@ -81,35 +85,34 @@ test("observed tips include zero and leave finality cursor arithmetic intact", a
   }
 });
 
-test("successful unknown replaces a previous known tip in state, run diagnostics and status", async (t) => {
+test("an empty first page fails the run, keeps the previous known tip and shows an unknown run tip in status", async (t) => {
   seed(77, 80);
+  const before = store.loadScanState();
   let preflight = true;
-  t.mock.method(globalThis, "fetch", async () => {
-    if (preflight) { preflight = false; return reply([{ id: 80 }]); }
-    return reply([]);
+  t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    const block = pinnedNodeAnswer(init?.body);
+    if (!block && preflight) { preflight = false; return reply([{ id: 80, blockNumber: 80 }]); }
+    return block ?? emptyPages(input, init);
   });
-  const result = await reindexAll(options);
-  assert.equal(result.cursor, 77);
-  assert.equal(savedTip(), null, "the saved JSON records this run's unknown tip");
-  assert.equal(store.loadScanState().lastChainTip, null);
+  await assert.rejects(reindexAll(options), EMPTY_PAGE);
+  assert.deepEqual(store.loadScanState(), before, "the saved position and tip are the last complete run's");
   const body = await statusBody();
   assert.equal(body.indexer.lastRun.chain_tip, null);
-  assert.equal(body.indexer.lastRun.status, "complete");
+  assert.equal(body.indexer.lastRun.status, "failed");
   assert.equal(body.indexer.lastRun.from_tx, 75, "the resume overlap is unchanged");
   assert.equal(body.indexer.lastRun.to_tx, 77);
   assert.equal(body.syncedToTx, 77);
   assert.equal(body.chainLatestTx, null);
-  assert.equal(body.scanProgress.tip, null);
-  assert.equal(body.scanProgress.lag, null);
   const markup = renderToStaticMarkup(React.createElement(CatalogStatusView, { status: body as Status }));
-  assert.match(markup, /chain tip unknown/);
+  assert.match(markup, /chain tip: unknown/);
   assert.match(markup, /last scan tip: unknown/);
+  assert.doesNotMatch(markup, /sync-chip ok/);
 });
 
 test("positive and zero observations survive state, SQLite run rows and status output", async (t) => {
   for (const [page, tip, cursor] of [[five, 5, 3], [[{ id: 0 }], 0, 0]] as const) {
     seed(0);
-    const mock = t.mock.method(globalThis, "fetch", async () => reply(page));
+    const mock = t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => quietNodeAnswer(init?.body, page));
     await reindexAll(options);
     assert.equal(savedTip(), tip);
     const body = await statusBody();
@@ -146,6 +149,8 @@ for (const stop of ["error", "limit"] as const) {
     const oldMax = process.env.DACS_SCAN_MAX_TXS;
     if (stop === "limit") process.env.DACS_SCAN_MAX_TXS = "1";
     t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
+      const block = pinnedNodeAnswer(init?.body);
+      if (block) return block;
       const data = JSON.parse(String(init?.body)).params[0].data;
       if (data.start !== "latest") throw new Error("synthetic next page failure");
       return reply([{ id: 8 }, { id: 7 }, { id: 6 }]);
@@ -165,14 +170,14 @@ for (const stop of ["error", "limit"] as const) {
   });
 }
 
-test("failure after an empty scan keeps the previous known state but records an unknown run tip", async (t) => {
-  seed(77, 80);
-  t.mock.method(globalThis, "fetch", async () => reply([]));
+test("failure after a scan keeps the previous known state but records the tip the run observed", async (t) => {
+  seed(3, 80);
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => quietNodeAnswer(init?.body, five));
   await assert.rejects(reindexAll({ ...options, log: (line) => {
     if (line.startsWith("chain scan:")) throw new Error("synthetic post-scan failure");
   } }), /synthetic post-scan failure/);
   assert.equal(savedTip(), 80);
-  assert.equal(store.indexerDiagnostics().lastRun?.chain_tip, null);
+  assert.equal(store.indexerDiagnostics().lastRun?.chain_tip, 5);
 });
 
 test("saved tips remain readable; null never corroborates a reset and legacy missing is unchanged", () => {
@@ -189,17 +194,18 @@ test("saved tips remain readable; null never corroborates a reset and legacy mis
 });
 
 test("a pass that observed no tip cannot corroborate a reset; a later observed low tip still can", async (t) => {
-  seed(10_000, 10_002);
+  // An earlier release saved a null tip for a scan that observed none.
+  seed(10_000, null);
   const logs: string[] = [];
   const run = (page: unknown[]) => {
     const mock = t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
       const start = JSON.parse(String(init?.body)).params?.[0]?.data?.start;
-      return reply(start === undefined || start === "latest" ? page : []);
+      return pinnedNodeAnswer(init?.body) ?? reply(start === "latest" ? page : [{ id: 1, blockNumber: 1 }]);
     });
     return reindexAll({ ...options, log: (line) => { logs.push(line); } }).finally(() => mock.mock.restore());
   };
   const resets = () => logs.filter((line) => line.startsWith("chain replacement detected")).length;
-  await run([]);
+  await assert.rejects(run([]), EMPTY_PAGE);
   assert.equal(savedTip(), null);
   await run([{ id: 400 }]);
   assert.equal(resets(), 0, "one low read after an unobserved tip waits for corroboration");
@@ -207,16 +213,16 @@ test("a pass that observed no tip cannot corroborate a reset; a later observed l
   assert.equal(savedTip(), 400, "the pass saves the low tip it observed");
   await run([{ id: 400 }]);
   assert.equal(resets(), 1, "a second low observation still clears the cache");
-  assert.equal(store.loadScanState().lastSeenTxId, 0);
+  assert.equal(store.loadScanState().lastSeenTxId, 1, "the replay covers the only transaction deep enough");
 });
 
-test("an unknown diagnostic tip preserves the quiet-chain first sighting and settled-tip stall grace", async (t) => {
+test("a run that reads no tip preserves the quiet-chain first sighting and settled-tip stall grace", async (t) => {
   const firstSeen = 1_800_000_000_000;
   let now = firstSeen;
   let page: unknown[] = five;
   seed(3, 5);
   t.mock.method(Date, "now", () => now);
-  t.mock.method(globalThis, "fetch", async () => reply(page));
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => pinnedNodeAnswer(init?.body) ?? reply(page));
   await reindexAll(options);
   const observation = { id: 5, since: firstSeen };
   assert.deepEqual(store.loadScanState().tipObservation, observation);
@@ -224,8 +230,8 @@ test("an unknown diagnostic tip preserves the quiet-chain first sighting and set
 
   now += 100_000;
   page = [];
-  await reindexAll(options);
-  assert.equal(savedTip(), null, "the empty scan publishes unknown diagnostics");
+  await assert.rejects(reindexAll(options), EMPTY_PAGE);
+  assert.equal(savedTip(), 5, "the failed run keeps the tip the last complete one saved");
   assert.deepEqual(store.loadScanState().tipObservation, observation, "no observation does not fabricate or replace a sighting");
   assert.equal(store.indexerDiagnostics().lastRun?.chain_tip, null);
 
@@ -252,13 +258,13 @@ test("a failed publication records its new observed tip but rolls back the quiet
   let page: unknown[] = five;
   seed(0);
   t.mock.method(Date, "now", () => now);
-  t.mock.method(globalThis, "fetch", async () => reply(page));
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => quietNodeAnswer(init?.body, page));
   await reindexAll(options);
   const prior = store.loadScanState();
   assert.deepEqual(prior.tipObservation, { id: 5, since: firstSeen });
 
   now += 300_000;
-  page = [{ id: 6 }, ...five];
+  page = [{ id: 6, blockNumber: 6 }, ...five];
   await assert.rejects(reindexAll({ ...options, log: (line) => {
     if (line.startsWith("chain scan:")) throw new Error("synthetic publication failure after new sighting");
   } }), /synthetic publication failure after new sighting/);

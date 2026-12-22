@@ -28,7 +28,7 @@ test("testnet indexes a history over the rig limit in one run, reads no CREATE b
   const state = loadScanState();
   assert.equal(state.lastSeenTxId, creates);
   assert.equal(Object.keys(state.listings).length, creates);
-  assert.deepEqual(history.blockReads, []);
+  assert.deepEqual(history.blockReads, [1, state.chainBlock?.number], "only the two blocks saved with the position");
   assert.equal("rigListingCreates" in state, false);
   assert.equal("rigCreateProgress" in state, false);
   const status = await (await GET(new NextRequest("https://directory.test/api/dacs/status"))).json();

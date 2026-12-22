@@ -35,10 +35,11 @@ export const discoveredDealKey = (buyer: string, jobId: string): string => `${ca
 
 /**
  * v10 replays the full deal history so entries that jobId-keyed state could
- * not hold are rebuilt under their owner key. A pass records the version only
- * after its complete replay is saved; an interrupted replay simply runs again.
+ * not hold are rebuilt under their owner key. v11 replays it once to record the
+ * block the position rests on. A pass records the version only after its complete
+ * replay is saved; an interrupted replay simply runs again.
  */
-export const SCAN_STATE_SCHEMA_VERSION = 10;
+export const SCAN_STATE_SCHEMA_VERSION = 11;
 
 /** JSON/SQLite restore prototypes: rebuild every attacker-keyed dictionary on ingress. */
 export type NormalizedScanState = ScanState & Required<Pick<ScanState, "programs" | "revocations" | "verifiedRevocations" | "bundleBindings" | "bundleBindingOverflow">>;
@@ -52,15 +53,15 @@ export function normalizeScanState(state: ScanState): NormalizedScanState {
       typeof deal.owners.buyer === "string" && typeof deal.owners.seller === "string" && boundedJson(v) !== null;
   });
   // Additive optional field, like `cursorAdvancedAt`: older rows have none and a malformed one is dropped, so no version bump or replay is needed.
-  const { tipObservation: storedObservation, ...rest } = state;
+  const { tipObservation: storedObservation, rigCreateProgress: progress, ...rest } = state;
   const tipObservation = readTipObservation(storedObservation);
   return {
     ...rest,
     ...(tipObservation === null ? {} : { tipObservation }),
     listings: dictionary(state.listings, string),
     ...(state.rigListingCreates && { rigListingCreates: createFingerprints(state.rigListingCreates) }),
-    ...(state.rigCreateProgress?.creates && { rigCreateProgress: {
-      throughTxId: state.rigCreateProgress.throughTxId, creates: createFingerprints(state.rigCreateProgress.creates) } }),
+    // Progress saved without its block cannot be tied to the chain it was read from.
+    ...(progress?.block && { rigCreateProgress: { ...progress, creates: createFingerprints(progress.creates) } }),
     // Entries are rekeyed from their own buyer and jobId, which also migrates jobId-keyed state in place.
     deals: dictionary(Object.fromEntries(Object.values(deals)
       .map((deal) => [discoveredDealKey(deal.owners.buyer, deal.jobId), deal])), () => true),

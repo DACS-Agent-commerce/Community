@@ -9,6 +9,15 @@ const claimBoundDescription = (purpose: string): string =>
 
 export const artifactProfiles = ["dacs-v0.1", "legacy-sdk-v0.1", "fixture-listing"] as const;
 
+/** Every state the public list can be in; an answer names exactly one of them. */
+export const LIST_STATES = ["in-sync", "behind", "tip-unknown", "update-failed", "out-of-date",
+  "network-reset", "other-network", "not-indexed"] as const;
+const listStateProperties = {
+  listState: { enum: LIST_STATES, description: "The state of the public list. Answers other than the status name it only for network-reset and other-network. update-failed: the last run failed or the node's newest transaction is below the saved position. out-of-date: the last complete run is older than 30 minutes. network-reset: the list is hidden until a complete run on the reset network. other-network: the node serves another network than the configured one, so nothing in the list can be checked now." },
+  listMessage: { type: "string", description: "The message shown with the state; empty before the first index." },
+} as const;
+const OTHER_NETWORK_REFUSAL = "The node serves another network than the configured one; the body carries listState and listMessage.";
+
 export const scanProgressSchema = {
   type: "object", additionalProperties: false,
   required: ["cursor", "tip", "lag", "cursorAdvancedAt", "lastSuccessfulFullScanAt", "fromTx"],
@@ -38,7 +47,7 @@ export const listingSummarySchema = {
   title: "DACS Directory ListingSummary",
   description: "Discovery projection with unassessed transaction readiness. Pay-bearing Listings use concrete pay phases; pay-alternative and procurement Listings are outside this Directory profile.",
   type: "object",
-  required: ["listingId", "version", "contentHash", "anchor", "seller", "offering", "pricing", "status", "catalogObservedAt", "transactionReadiness"],
+  required: ["listingId", "version", "contentHash", "anchor", "seller", "offering", "pricing", "catalogObservedAt", "transactionReadiness"],
   properties: {
     listingId: { type: "string", minLength: 1 },
     version: { type: "integer", minimum: 1 },
@@ -84,7 +93,7 @@ export const listingSummarySchema = {
         maxPct: { type: "number" }, selectionRule: { type: "string" }, minTotalHint: { type: "string" },
       },
     },
-    status: { enum: ["active", "revoked"] },
+    status: { enum: ["active", "revoked"], description: "Left out while listState is other-network, when the Directory cannot tell whether the Listing is still active." },
     revocation: {
       type: "object",
       required: [
@@ -224,9 +233,11 @@ export const catalogStatusSchema = {
   required: [
     "generatedAt", "legacyVetUnsupportedDeals", "syncedToTx", "chainLatestTx", "settledTip", "txsBehind", "cursorAheadBy",
     "chainResetSuspected", "cursorAdvancedAt", "secondsSinceCursorAdvanced",
-    "cursorStallThresholdSeconds", "cursorStalled", "indexer", "scanProgress",
+    "cursorStallThresholdSeconds", "cursorStalled", "indexer", "scanProgress", "listState", "listMessage",
   ],
   properties: {
+    ...listStateProperties,
+    lastRunReason: { type: "string", description: "Present only when the last run failed at the scan limit: names the setting DACS_SCAN_MAX_TXS and its value." },
     scanProgress: scanProgressSchema,
     generatedAt: { type: "integer" },
     legacyVetUnsupportedDeals: { type: "integer", minimum: 0 },
@@ -380,7 +391,7 @@ export const openApiDocument = (origin: string) => ({
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 200 } },
           { name: "cursor", in: "query", schema: { type: "string" } },
         ],
-        responses: { "200": { description: "A cursor-paginated listing page with persisted scan progress", content: { "application/json": { schema: { type: "object", required: ["listings", "total", "scanProgress"], properties: { listings: { type: "array", items: { $ref: "#/components/schemas/ListingSummary" } }, total: { type: "integer" }, cursor: { type: "string" }, scanProgress: scanProgressSchema } } } } }, "400": { description: `Invalid query, an unlisted query name, unavailable rate/score filtering or ranking, or primaryClaim over ${MAX_CLAIM_QUERY_BYTES} bytes` } },
+        responses: { "200": { description: "A cursor-paginated listing page with persisted scan progress", content: { "application/json": { schema: { type: "object", required: ["listings", "total", "scanProgress"], properties: { ...listStateProperties, listings: { type: "array", items: { $ref: "#/components/schemas/ListingSummary" } }, total: { type: "integer" }, cursor: { type: "string" }, scanProgress: scanProgressSchema } } } } }, "400": { description: `Invalid query, an unlisted query name, unavailable rate/score filtering or ranking, or primaryClaim over ${MAX_CLAIM_QUERY_BYTES} bytes` } },
       },
     },
     "/api/dacs/listings/{listingId}/{version}": {
@@ -395,7 +406,7 @@ export const openApiDocument = (origin: string) => ({
           "200": { description: "Signed listing artifact" },
           "400": { description: `seller over ${MAX_CLAIM_QUERY_BYTES} bytes` },
           "404": { description: "Listing not found" },
-          "409": { description: "Ambiguous archived listing version: more than one distinct signed Listing matches the requested id and version. Pass seller to disambiguate seller-scoped IDs; ambiguity within one seller still returns 409." },
+          "409": { description: "Ambiguous archived listing version: more than one distinct signed Listing matches the requested id and version. Pass seller to disambiguate seller-scoped IDs; ambiguity within one seller still returns 409. " + OTHER_NETWORK_REFUSAL },
           "502": { description: "Anchor verification failed" },
           "503": { description: "The listing anchor is unavailable or the node reports no storage program at the anchor; no cached copy is served" },
         },
@@ -410,7 +421,7 @@ export const openApiDocument = (origin: string) => ({
           { name: "cursor", in: "query", required: false, description: "Optional paging extension: the content hash of the last binding already read. Paged bindings are ordered by content hash, not by signer, and the reply starts after the cursor even if that binding is gone. Each paged request hashes and sorts the job's whole binding set, so for a large job the plain request is cheaper than paging", schema: { type: "string", pattern: "^[0-9a-f]{64}$" } },
         ],
         responses: {
-          "200": { description: "`{ bindings }` with every BundleBinding, in unspecified order. A paged reply (with `limit` or `cursor`) is ordered by content hash, and with `limit` also carries `total` and, when more remain, the next `cursor`" },
+          "200": { description: "`{ bindings }` with every BundleBinding, in unspecified order. A paged reply (with `limit` or `cursor`) is ordered by content hash, and with `limit` also carries `total` and, when more remain, the next `cursor`. It adds `listState` and `listMessage` for network-reset and other-network" },
           "400": { description: "Invalid jobId or pagination" },
         },
       },
@@ -427,6 +438,7 @@ export const openApiDocument = (origin: string) => ({
           "200": { description: "Directory service profile inspection envelope" },
           "400": { description: `Seller is required, or over ${MAX_CLAIM_QUERY_BYTES} bytes` },
           "404": { description: "Listing not found" },
+          "409": { description: OTHER_NETWORK_REFUSAL },
         },
       },
     },
@@ -435,7 +447,7 @@ export const openApiDocument = (origin: string) => ({
         summary: "Retrieve seller identity, services, reputation hints, and deals",
         parameters: [{ name: "primaryClaimRef", in: "path", required: true, description: claimBoundDescription("Seller claim, percent-encoded once"), schema: { type: "string" } }],
         responses: {
-          "200": { description: "Seller view" },
+          "200": { description: "Seller view. For other-network it carries listState and listMessage and marks no deal as checked" },
           "400": { description: `primaryClaimRef over ${MAX_CLAIM_QUERY_BYTES} bytes` },
           "404": { description: "Seller not found" },
         },

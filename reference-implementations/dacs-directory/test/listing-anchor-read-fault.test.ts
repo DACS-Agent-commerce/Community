@@ -15,7 +15,7 @@ import {
 } from "../src/catalog/store.js";
 import type { Registration, SellerRecord } from "../src/catalog/types.js";
 import { dids, locator, maps, seeds, sign, vector } from "./fixtures/current-evidence.js";
-import { pinnedNodeAnswer } from "./fixtures/pinned-node.js";
+import { quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 const seller = dids[1];
 const owner = `0x${seller.slice(-64)}`;
@@ -36,8 +36,8 @@ const transientFaults: StorageFault[] = ["http-502", "timeout", "transport-failu
 const refusalFaults: StorageFault[] = ["access-denied", "unauthenticated", "unqualified-404"];
 const unavailableFaults: StorageFault[] = [...transientFaults, ...refusalFaults];
 const faults = new Map<string, StorageFault>();
-/** The transactions the node returns for a history read; empty unless a test sets a chain tip. */
-let nodeTransactions: Array<{ id: number }> = [];
+/** The node's history, newest first; a test that sets none gets one transfer. */
+let nodeTransactions: Array<{ id: number; blockNumber: number }> = [];
 
 function storageAnswer(at: string): Response {
   const fault = faults.get(at);
@@ -66,14 +66,10 @@ function storageAnswer(at: string): Response {
     : Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
 }
 
-/** The newest page of history only: a read from any older cursor finds the history exhausted. */
-const historyPage = (body: string): Array<{ id: number }> =>
-  JSON.parse(body).params?.[0]?.data?.start === "latest" ? nodeTransactions : [];
-
 function serveStorage(t: TestContext): void {
   nodeTransactions = [];
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-    init?.body ? pinnedNodeAnswer(init.body) ?? Response.json({ result: 200, response: historyPage(String(init.body)) })
+    init?.body ? quietNodeAnswer(init.body, nodeTransactions)
       : storageAnswer(String(input).split("/").pop() ?? ""));
 }
 
@@ -351,7 +347,7 @@ test("a same-chain tip reset replayed while the anchor read fails does not keep 
   await reindex();
   assert.deepEqual(publishedIds(), ["dropped-in-reset-replay"]);
   // The node's tip falls far behind the saved cursor, so the next pass clears chain evidence and replays from genesis.
-  nodeTransactions = [{ id: 5 }];
+  nodeTransactions = [{ id: 5, blockNumber: 5 }];
   saveScanState({ ...loadScanState(), lastSeenTxId: 5000, lastChainTip: undefined });
   faults.set(anchor, "http-502");
   await reindex();

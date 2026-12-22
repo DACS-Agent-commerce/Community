@@ -60,6 +60,20 @@ function listingObservationHint(listing: ListingSummary, generatedAt: number, de
     observedOutcomesLabel: observedOutcomesLabel(bundleCount),
   };
 }
+/**
+ * The catalog as it may be read while the node serves another network: nothing on it can be checked now, so
+ * every check result is replaced by the shape's own "not checked" value or left out. The input is unchanged.
+ */
+export function withoutCheckedClaims(catalog: Catalog): Catalog {
+  return { ...catalog, sellers: catalog.sellers.map(
+    ({ identityBundle: _bundle, ownerRegistered: _registered, identityLinksPresent: _links, ...seller }) => ({
+      ...seller, identityTier: "self-declared", cci: [],
+      listings: seller.listings.map(({ reachabilityHint: hint, ...listing }) => ({
+        ...listing, ...(hint && { reachabilityHint: { ...hint, status: "unknown" as const } }) })),
+      deals: seller.deals.map(({ ratings: _ratings, ...deal }) => ({
+        ...deal, signatureVerified: false, refsVerified: false, reputationEligible: false })),
+    })) };
+}
 /** Public projection never changes the evidence retained by catalog writers. */
 export function projectTestnetCatalog(catalog: Catalog): Catalog {
   const observed = {

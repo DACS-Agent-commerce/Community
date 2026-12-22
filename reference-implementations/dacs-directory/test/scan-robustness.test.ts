@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { AGREEMENT_GENERATED_AT, SELF_SIGNED_DELIVERABLE, agreementParty, deliverableRefFor } from "./fixtures/agreement-fields.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -104,8 +104,7 @@ globalThis.fetch = async (input, init) => {
       { headers: { "content-type": "application/json" } },
     );
   }
-  const call = JSON.parse(String(init?.body)).params?.[0];
-  return Response.json({ result: 200, response: call?.message === "getTransactions" && call.data?.start === "latest" ? transactions : [] });
+  return quietNodeAnswer(init?.body, transactions);
 };
 function chain(programs: Record<string, StoredProgram>, referenced: string[] = []) {
   storage = programs;
@@ -293,11 +292,11 @@ test("rejected revocation outside replay overlap is retried and consensus time r
   const writeHash = "c".repeat(64);
   transactions[2] = { id: 1, status: "confirmed", type: "storageProgram", hash: writeHash, blockNumber: 15, to: locator(12),
     content: { type: "storageProgram", to: locator(12), data: ["storageProgram", { operation: "WRITE_STORAGE", storageAddress: locator(12), data: bundle }] } };
-  transactions.unshift({ id: 100 });
+  transactions.unshift({ id: 100, blockNumber: 100 });
   const original = globalThis.fetch;
   let blocksRead = 0;
   globalThis.fetch = async (input, init) => {
-    if (init?.body && JSON.parse(String(init.body)).params?.[0]?.message === "getBlockByNumber") {
+    if (init?.body && JSON.parse(String(init.body)).params?.[0]?.data?.blockNumber === 15) {
       blocksRead++;
       return Response.json({ result: 200, response: { number: 15, status: "confirmed", content: { timestamp: 9, ordered_transactions: [writeHash] } } });
     }
@@ -357,7 +356,7 @@ test("duplicate programs are indeterminate within a pass and across passes", asy
   await reindex();
   assert.equal(store.loadScanState().deals[dealKey(jobId)].owners.seller, seller);
   storage[locator(22)] = invalid;
-  transactions = [{ id: 100, content: JSON.stringify({ memo: locator(22) }) }];
+  transactions = [{ id: 100, blockNumber: 100, content: JSON.stringify({ memo: locator(22) }) }];
   await reindex();
   assert.equal(store.findProgramAddress(ownerOf(buyer), name), null);
   assert.equal(store.loadScanState().deals[dealKey(jobId)].owners.seller, "");
@@ -487,13 +486,15 @@ for (const later of [false, true]) {
   });
 }
 
-test("empty pages and valid zero ids retain complete zero-work diagnostics", async () => {
+test("valid zero ids retain complete zero-work diagnostics; an empty page is no end of history", async () => {
   for (const pages of [[[]], [[{ id: 0 }]], [[{ id: -0 }]]]) {
     const { result } = await scanPages(pages);
-    assert.equal(result.complete, true);
+    const empty = pages[0].length === 0;
+    assert.equal(result.complete, !empty);
     assert.equal(result.txsScanned, 0);
     assert.equal(result.highestTxId, 0);
-    assert.equal(result.observedTip, pages[0].length ? 0 : null);
+    assert.equal(result.observedTip, empty ? null : 0);
+    if (empty) assert.match(result.scanError ?? "", /answered an empty page of transactions from latest/);
   }
 });
 

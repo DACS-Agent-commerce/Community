@@ -6,7 +6,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
 import { kitSeller, type KitSeller } from "./fixtures/kit-listing.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 // A dacs-v0.1 Listing presented by O (its anchor owner) can be signed by another claim key K in
 // its identity bundle. A marker K signed and carried in K's own confirmed CREATE holds that
@@ -70,7 +70,7 @@ async function carriedPass(listingSigner: KitSeller, firstReply: "503" | "empty-
   store.saveRegistrations([{ primaryClaim: O.claim, displayName: "two claims", listingAnchors: [anchor] }]);
   let recovered = false;
   globalThis.fetch = async (input, init) => {
-    if (init?.method === "POST") return Response.json({ result: 200, response: [{ id: 5 }, { id: 4 }, ...(carried ? [tx] : []), { id: 2 }, { id: 1 }] });
+    if (init?.method === "POST") return quietNodeAnswer(init.body, [{ id: 5 }, { id: 4 }, carried ? tx : { id: 3, blockNumber: 3 }, { id: 2 }, { id: 1 }]);
     const at = String(input).split("/").at(-1);
     if (at === anchor) return Response.json({ success: true, owner: O.owner, programName: "dacs1:listing:two-claim", data: listing });
     if (at === markerRef && recovered) return Response.json({ success: true, owner: K.owner, programName, data: marker });

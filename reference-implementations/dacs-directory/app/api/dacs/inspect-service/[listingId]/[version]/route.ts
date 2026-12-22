@@ -8,6 +8,7 @@ import {
   listingJsonPath,
   servicePath,
 } from "@/src/catalog/inspection";
+import { listNotice, otherNetworkRefusal } from "@/src/catalog/listState";
 import { requestBaseUrl } from "@/src/catalog/publicUrl";
 import { loadCatalog } from "@/src/catalog/store";
 
@@ -22,10 +23,13 @@ export async function GET(
   if (!requestedSeller) {
     return directoryJson({ error: "seller is required" }, { status: 400 });
   }
-  const hit = loadCatalog()
+  const refusal = otherNetworkRefusal();
+  if (refusal) return refusal;
+  const catalog = loadCatalog();
+  const hit = catalog
     .sellers.flatMap((s) => s.listings)
     .find((l) => l.listingId === listingId && String(l.version) === version && sellerIdentity(l.seller.primaryClaim) === sellerIdentity(requestedSeller));
-  if (!hit) return directoryJson({ error: "listing not found" }, { status: 404 });
+  if (!hit) return directoryJson({ error: "listing not found", ...listNotice(catalog) }, { status: 404 });
 
   const origin = requestBaseUrl(req);
   const envelope = buildDirectoryServiceInspectionEnvelope(origin, hit);

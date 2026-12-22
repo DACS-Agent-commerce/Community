@@ -83,7 +83,7 @@ test("node replies at the ceiling remain readable; one extra byte is refused", a
   const text = prefix + "x".repeat(MAX_STORAGE_RESPONSE_BYTES - prefix.length - suffix.length) + suffix;
   try {
     globalThis.fetch = async () => new Response(text);
-    assert.equal(await readChainTip(), 17);
+    assert.equal((await readChainTip()).id, 17);
     assert.equal((await gcrGetIdentities("a".repeat(64)) as { result: number }).result, 200);
     assert.equal((await (await GET(new NextRequest("https://directory.test/api/dacs/status"))).json()).chainLatestTx, 17);
     globalThis.fetch = async () => new Response(text + " ");
