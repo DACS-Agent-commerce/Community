@@ -8,8 +8,11 @@ import { directoryJson } from "@/src/catalog/networkResponse";
 import { NextRequest } from "next/server";
 import { scanStateCurrent, servedCatalogChain, servedChainUnchanged } from "@/src/catalog/chainGate";
 import { indexRegistration } from "@/src/catalog/indexer";
+import { NETWORK_RESET_MESSAGE } from "@/src/catalog/listState";
+import { checkSavedBlock } from "@/src/catalog/savedBlock";
+import { readChainTip } from "@/src/catalog/scan";
 import { requireAdmin, readRequestJson } from "@/src/catalog/security";
-import { openChainReadWindow, commitChainReadWindow, revertChainReadWindow, loadStoredCatalog, loadRegistrations, loadScanState, loadCatalogChain, invalidateCatalogChain, publishCatalogChain, withDataLock } from "@/src/catalog/store";
+import { openChainReadWindow, commitChainReadWindow, revertChainReadWindow, loadStoredCatalog, loadRegistrations, loadScanState, loadCatalogChain, invalidateCatalogChain, publishCatalogChain, resetCatalogChain, withDataLock } from "@/src/catalog/store";
 
 export async function POST(req: NextRequest) {
   const denied = requireAdmin(req);
@@ -32,6 +35,19 @@ export async function POST(req: NextRequest) {
     if (!scanStateCurrent(state, served.chainIdentity, loadCatalogChain())) {
       return directoryJson({ error: "catalog not updated: no complete reindex on this chain yet; run a full reindex first" },
         { status: 409 });
+    }
+    const newest = await readChainTip().catch(() => null);
+    const verdict = state.chainBlock ? await checkSavedBlock(state.chainBlock, newest, served.firstBlockHash) : null;
+    if (verdict?.kind === "unknown") {
+      return directoryJson({ error: `catalog not updated: ${verdict.reason}` }, { status: 503 });
+    }
+    if (verdict?.kind === "reset") {
+      const unchanged = await servedChainUnchanged(served.chainIdentity);
+      if (!unchanged.ok) {
+        return directoryJson({ error: `catalog not updated: ${unchanged.cause}` }, { status: unchanged.status });
+      }
+      resetCatalogChain(served.chainIdentity, false, newest?.id ?? null);
+      return directoryJson({ error: `catalog not updated: ${NETWORK_RESET_MESSAGE} Run a full reindex.` }, { status: 409 });
     }
     const catalog = loadStoredCatalog();
     const prior = catalog.sellers.find((s) => s.primaryClaim === claim);

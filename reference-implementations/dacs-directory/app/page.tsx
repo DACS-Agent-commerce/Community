@@ -1,6 +1,8 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { homeCatalogSummary } from "@/src/components/home-hero-state";
+import ListNotice from "@/src/components/ListNotice";
+import { listNotice } from "@/src/catalog/listState";
 import { loadCatalog } from "@/src/catalog/store";
 import { CHECKED_BUNDLES_LABEL } from "@/src/catalog/testnetMetricPolicy";
 
@@ -34,7 +36,9 @@ const DIRECTORY_CAPABILITIES = [
 ];
 
 export default function Home() {
-  const summary = homeCatalogSummary(loadCatalog(), Date.now());
+  const catalog = loadCatalog();
+  const notice = listNotice(catalog);
+  const summary = homeCatalogSummary(catalog, Date.now());
 
   return (
     <>
@@ -49,7 +53,7 @@ export default function Home() {
           <Link className="btn" href="/discover">Browse the directory</Link>
           <Link className="btn secondary" href="/register">Submit listing pointers</Link>
         </div>
-        <div className="trust-strip" aria-label="Catalog summary">
+        {notice ? <ListNotice message={notice.listMessage} /> : <div className="trust-strip" aria-label="Catalog summary">
           <div>
             <strong>{summary.activeServices}</strong>
             <span>active services</span>
@@ -69,7 +73,7 @@ export default function Home() {
             <strong>{summary.freshness.value}</strong>
             <span>{summary.freshness.label}</span>
           </div>
-        </div>
+        </div>}
       </section>
 
       <section className="section" aria-labelledby="directory-capabilities">

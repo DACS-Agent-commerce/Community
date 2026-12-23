@@ -70,7 +70,8 @@ export function testnetConfigRefusal(env: Readonly<Record<string, string | undef
   return null;
 }
 
-export type TestnetStartupCheck = { ok: true; chainIdentity: string } | { ok: false; reason: string };
+/** The startup verdict. `otherNetwork` is set when the node answered and serves another chain than the pinned one. */
+export type TestnetStartupCheck = { ok: true; chainIdentity: string } | { ok: false; reason: string; otherNetwork?: true };
 
 /**
  * The startup gate over this process's environment: the static profile, the
@@ -102,7 +103,8 @@ export async function checkTestnetStartup(readBuiltRpc?: () => Promise<unknown>)
     // Refuse the wrong selector before loading any optional profile or RPC.
     const { catalogNodeDeployment } = await import("./listingFinality.js");
     const deployment = await catalogNodeDeployment(AbortSignal.timeout(STARTUP_CHAIN_CHECK_TIMEOUT_MS));
-    return deployment.ok ? { ok: true, chainIdentity: deployment.chainIdentity } : { ok: false, reason: deployment.reason };
+    return deployment.ok ? { ok: true, chainIdentity: deployment.chainIdentity }
+      : { ok: false, reason: deployment.reason, otherNetwork: true };
   } catch (error) {
     return { ok: false, reason: `could not read the Demos node's chain: ${error instanceof Error ? error.message : String(error)}` };
   }

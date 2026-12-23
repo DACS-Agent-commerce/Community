@@ -5,7 +5,7 @@ import { reindexAll } from "../src/catalog/reindexCore.js";
 import { saveRegistrations } from "../src/catalog/store.js";
 import { fixtureCommitments } from "./fixtures/commitment-proof.js";
 import { vector, maps, dids, registeredDeal, bindingFor } from "./fixtures/current-evidence.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 // Community #354: the reindex output names a refused bundle's job, role, locator and reason.
 async function refusedLines(t: TestContext, jobId: string) {
@@ -19,14 +19,14 @@ async function refusedLines(t: TestContext, jobId: string) {
       await bindingFor(deal.jobId, "buyer", fixture.locators.buyer, fixture.buyerBundle, 0),
       await bindingFor(deal.jobId, "seller", fixture.locators.seller, seller, 1),
     ] }]);
-  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/storage-program/")) {
       const data = maps.get(url.split("/").pop() ?? "");
       return new Response(JSON.stringify(data ? { success: true, owner: `0x${dids[1].slice(-64)}`, programName: "dacs:test", data } : { success: false }),
         { status: data ? 200 : 404, headers: { "content-type": "application/json" } });
     }
-    return Response.json({ result: 200, response: [] });
+    return quietNodeAnswer(init?.body);
   });
   const lines: string[] = [];
   await reindexAll({ nodeDeployment: onPinnedChain, log: (line) => lines.push(line), resolveIdentities: async () => [],

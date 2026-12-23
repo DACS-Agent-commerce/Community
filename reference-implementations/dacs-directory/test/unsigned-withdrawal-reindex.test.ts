@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { onPinnedChain } from './fixtures/pinned-node.js';
+import { onPinnedChain, quietNodeAnswer } from './fixtures/pinned-node.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,7 +54,7 @@ for (const domainBound of [false, true]) test(`unsigned tombstone full reindex (
   const oldFetch = globalThis.fetch;
   let readable = false;
   globalThis.fetch = async (input, init) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     const isMarker = new URL(String(input)).pathname.endsWith(at(2));
     if (isMarker && !readable) return Response.json({ success: false, errorCode: 'NOT_FOUND' }, { status: 404 });
     return Response.json({ success: true, owner: `0x${key}`, data: isMarker ? marker : listing });

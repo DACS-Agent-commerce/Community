@@ -13,7 +13,7 @@ import {
   saveRegistrations,
 } from "../src/catalog/store.js";
 import { dids, locator, seeds, vector } from "./fixtures/current-evidence.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 const presentedBy = `${dids[1]}?channel=directory`;
 const { listing } = await vector("qualified-withdrawal", 0, presentedBy);
@@ -79,7 +79,7 @@ const offline = async (): Promise<never> => { throw new Error("identity unavaila
 /** Serve storage programs from `storage` as the seller's, and answer every node RPC with no transactions. */
 const serveChain = (storage: Record<string, unknown>) => {
   globalThis.fetch = async (input, init) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     const at = String(input).split("/").pop() ?? "";
     return at in storage ? Response.json({ success: true, owner: `0x${dids[1].slice(-64)}`, data: storage[at] })
       : Response.json({ success: false }, { status: 404 });

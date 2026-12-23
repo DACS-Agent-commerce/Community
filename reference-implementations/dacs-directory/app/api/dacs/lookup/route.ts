@@ -11,6 +11,7 @@ import { readAnchorRecord } from "@/src/catalog/chain";
 import { gcrGetIdentities } from "@/src/catalog/gcr";
 import { verifyIndexedListing } from "@/src/catalog/indexedListing";
 import { listingTitle, ownerClaim } from "@/src/catalog/listingVerification";
+import { listNotice } from "@/src/catalog/listState";
 import { loadScanState } from "@/src/catalog/store";
 
 export async function GET(req: NextRequest) {
@@ -45,5 +46,5 @@ export async function GET(req: NextRequest) {
     proofs = record.web2.map((c) => ({ platform: c.platform, handle: c.handle }));
   } catch { /* identity service hiccup — registration still works */ }
 
-  return directoryJson({ did, listings, dealCount, proofs });
+  return directoryJson({ ...listNotice(), did, listings, dealCount, proofs });
 }

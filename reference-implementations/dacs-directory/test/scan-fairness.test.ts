@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { AGREEMENT_GENERATED_AT, SELF_SIGNED_DELIVERABLE, agreementParty, deliverableRefFor } from "./fixtures/agreement-fields.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +25,7 @@ const { indexRegistration } = await import("../src/catalog/indexer.js");
 const { deriveAnchorAddress, resolveOwnedAnchorByName } = await import("../src/catalog/chain.js");
 const { reindexAll } = await import("../src/catalog/reindexCore.js");
 const { scanChain } = await import("../src/catalog/scan.js");
+const { SCAN_STATE_SCHEMA_VERSION } = await import("../src/catalog/scanState.js");
 const { dedupeVerifiedDeals } = await import("../src/catalog/bundlePolicy.js");
 const artifactRoute = await import("../app/api/dacs/artifact/route.js");
 const dealOwnersRoute = await import("../app/api/dacs/deal-owners/route.js");
@@ -87,9 +88,8 @@ globalThis.fetch = async (input, init) => {
     return new Response(`{"success":true,"owner":${JSON.stringify(entry.owner ?? ownerOf(seller))},` +
       `"programName":${JSON.stringify(entry.name ?? "opaque")},"data":${entry.data}}`, { headers: { "content-type": "application/json" } });
   }
-  const call = JSON.parse(String(init?.body)).params?.[0];
   if (nodeDown) return Response.json({ result: 503 });
-  return Response.json({ result: 200, response: call?.message === "getTransactions" && call.data?.start === "latest" ? transactions : [] });
+  return quietNodeAnswer(init?.body, transactions);
 };
 const memo = (id: number, at?: string): Obj => ({ id, status: "confirmed", type: "transfer", hash: id.toString(16).padStart(64, "0"),
   blockNumber: id, to: "0x1", content: JSON.stringify(at ? { memo: at } : {}) });
@@ -475,7 +475,7 @@ test("v9 scan state is completed by a full deal-history replay before it is mark
   await reindex();
   unavailable.clear();
   assert.equal(lastRun().from_tx, 0, "a replay from genesis");
-  assert.equal(store.loadScanState().schemaVersion, 10);
+  assert.equal(store.loadScanState().schemaVersion, SCAN_STATE_SCHEMA_VERSION);
   assert.deepEqual(entries(), [buyer, otherBuyer].sort());
   assert.deepEqual(store.loadCatalog().sellers.find((s) => s.primaryClaim === seller)?.deals.map((d) => d.buyerBundleRef), [locator(45)]);
   // Once migrated, passes are incremental and the result is unchanged.

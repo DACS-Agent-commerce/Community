@@ -30,7 +30,11 @@ data lease before any new scan work. Both refuse when:
 
 The node reports its own chain, so this check catches a wrong network; it does
 not authenticate the node. Accepting a rebuilt testnet takes a reviewed source
-change to `TESTNET_CHAIN_IDENTITIES`, not a setting.
+change to `TESTNET_CHAIN_IDENTITIES`, not a setting. Until then every pass is refused.
+The old list stays readable with "The network has changed. This list is from the previous
+network, last updated at \<time>.", nothing in it is shown as checked, and requests that
+hand out, derive or inspect one Listing answer 409. The first pass on the new identity
+clears the old catalog and reads the new history from its start.
 
 ## Install
 
@@ -129,6 +133,54 @@ This changes the service time budget only. If the scan reports `DACS_SCAN_MAX_TX
 exhaustion or an RPC failure, resolve that separately; disabling the startup
 timeout cannot make an incomplete scan commit its cursor. For later long replays,
 repeat this temporary procedure.
+
+### Upgrading an index saved without a block
+
+A saved position rests on a block that every pass reads again, to notice a network
+reset. An index saved by a release without that check has no such block, so its first
+pass after the upgrade reads the whole history once, however long the server ran before:
+
+1. Read `chainLatestTx` in `/api/dacs/status`. It is about the number of transactions in
+   the history and must stay below `DACS_SCAN_MAX_TXS`.
+2. **Before the upgrade** set `DACS_SCAN_MAX_TXS=250000` in
+   `/etc/dacs-directory/directory.env`, and keep it afterwards. Look at the setting again
+   when `chainLatestTx` passes 200,000.
+3. Stop the timer and any running pass, check out and build the new release as in
+   [Install](#install), and restart `dacs-directory.service`.
+4. Run the first pass with the temporary procedure above. The normal 15-minute limit is
+   too short to rely on.
+
+Until that pass completes, the previous list stays public, whole and unchanged, and the
+pages say "Last updated at \<time>." If the pass fails or is stopped, the list still
+stays. The indexer does not ask again for a page that failed: one failed page ends the
+pass, and the next one starts the whole read again.
+
+What a full read costs, measured once and estimated from it:
+
+| History | Pages of 100 | Data | Page reads from a server near the node | From a slower connection |
+|---|---|---|---|---|
+| 84,999 transactions (measured on 2026-12-22) | 850 | 257 MB | 79 seconds | about 13 minutes (estimate) |
+| 250,000 transactions (estimate) | 2,500 | about 760 MB | about 4 minutes | about 40 minutes |
+
+The slower connection took 0.9 seconds a page on average, measured once. These are page
+reads only. The index's own checks come on top and were not measured.
+
+### When history passes the limit
+
+An ordinary pass counts only new transactions, so it goes on working when history is
+longer than `DACS_SCAN_MAX_TXS`. A pass that reads all history cannot finish then, and
+every retry fails the same way until the setting is raised. That is the first pass after
+the upgrade above, a pass after a network reset, and a pass after an ordinary one that
+failed partway. After the upgrade the previous list stays with "Last updated at
+\<time>."; after a reset the list stays hidden with "The network was reset. The index is
+being rebuilt." `lastRunReason` in `/api/dacs/status` gives the limit as the reason and
+names the setting.
+
+The default is 100,000 and history had 84,999 transactions on 2026-12-22. It grows in
+bursts, so this is an estimate with two ends, not a date. In the slow stretch before that
+day 999 transactions came in 14 days, about 72 a day: the default is then reached after
+about seven months. In the fastest stretch 20,000 came in two and a half days, about 8,000
+a day: the default is then reached in about two days, and 200,000 in about two weeks.
 
 The admin `/api/dacs/index-now` and `/api/dacs/reindex` routes share the `reindex`
 data lease with the scheduled CLI. If that lease stays busy for the CLI's ten-second

@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import Database from 'better-sqlite3';
-import {onPinnedChain} from './fixtures/pinned-node.js';
+import {onPinnedChain,pinnedNodeAnswer,quietNodeAnswer} from './fixtures/pinned-node.js';
 import {PINNED_DEMOS_CHAIN_IDENTITY} from '../src/catalog/nodeDeployment.js';
 import {contentHash} from '@kynesyslabs/dacs/canonical';
 import {ed25519Sign,privateKeyFromSeed,publicKeyFromSeed,rawPublicKey} from '@kynesyslabs/dacs/crypto';
@@ -18,6 +18,7 @@ const key=privateKeyFromSeed(seed);
 const claim='did:demos:agent:'+Buffer.from(rawPublicKey(publicKeyFromSeed(seed))).toString('hex');
 const anchor='stor-'+'a'.repeat(40);
 let seq=0;
+const five=[5,4,3,2,1].map(id=>({id,blockNumber:id}));
 async function fixture(){
  const scope={listingId:'freshness-'+(++seq),listingVersion:1,agentId:claim,serviceId:'freshness',name:'fixture',description:'public synthetic',claimRequirements:[],supportedNegotiation:['negotiate-fixed-price'],supportedPaymentRails:['pay-dem'],supportedDelivery:['deliver-attested-payload']};
  async function sign(body:Record<string,unknown>,domain:string){return {...body,signature:{algorithm:'ed25519',signer:claim,value:Buffer.from(ed25519Sign(Buffer.from(domain+contentHash(body)),key)).toString(domain==='dacs-revocation:v1:'?'base64url':'hex')}};}
@@ -51,7 +52,7 @@ test('verified revocation stays revoked through later marker read failures under
 test('catalog progress is committed with catalog, not mutable working scanner state',async()=>{
  const {reindexAll}=await import('../src/catalog/reindexCore.js');const {catalogScanProgress}=await import('../src/catalog/freshness.js');
  seedScanState({schemaVersion:10,chainIdentity:PINNED_DEMOS_CHAIN_IDENTITY,lastSeenTxId:0,listings:{},deals:{}});store.saveRegistrations([]);
- const old=globalThis.fetch;globalThis.fetch=async()=>Response.json({result:200,response:[{id:5},{id:4},{id:3},{id:2},{id:1}]});
+ const old=globalThis.fetch;globalThis.fetch=async(_input,init)=>quietNodeAnswer(init?.body,five);
  try{
   await reindexAll({resolveIdentities:async()=>({}),nodeDeployment:onPinnedChain,log:()=>{}});
   const c=store.loadCatalog();assert.equal(c.scanProgress?.cursor,3);assert.equal(c.scanProgress?.tip,5);assert.equal(c.scanProgress?.lag,2);assert.equal(c.scanProgress?.fromTx,0);
@@ -85,7 +86,7 @@ test('unclassified seller marker 503 keeps the listing active through backoff an
  const db=new Database(join(root,'directory.sqlite'));
  const old=globalThis.fetch; let recovered=false;
  globalThis.fetch=async(input,init)=>{
-  if(init?.method==='POST') return Response.json({result:200,response:[{id:5},{id:4},{id:3,to:markerRef},{id:2},{id:1}]});
+  if(init?.method==='POST') return quietNodeAnswer(init.body,five.map(row=>row.id===3?{...row,to:markerRef}:row));
   const locator=String(input).split('/').at(-1);
   if(locator===anchor) return Response.json({success:true,owner:'0x'+claim.slice(-64),programName:'dacs1:listing:fixture',data:f.listing});
   if(locator===markerRef && recovered) return Response.json({success:true,owner:'0x'+claim.slice(-64),programName:'dacs1-revoked:fixture',data:f.marker});
@@ -109,19 +110,20 @@ test('unclassified seller marker 503 keeps the listing active through backoff an
   assert.equal(after.status,'revoked');assert.ok(after.revocation);
  }finally{globalThis.fetch=old;db.close();}
 });
-test('empty scan publishes unknown tip and lag even with a saved nonzero cursor',async()=>{
+test('empty scan fails and keeps the published progress and the saved nonzero cursor',async()=>{
  const {reindexAll}=await import('../src/catalog/reindexCore.js');
  seedScanState({schemaVersion:10,chainIdentity:PINNED_DEMOS_CHAIN_IDENTITY,lastSeenTxId:77,listings:{},deals:{}});store.saveRegistrations([]);
- const old=globalThis.fetch;globalThis.fetch=async()=>Response.json({result:200,response:[]});
- try{await reindexAll({nodeDeployment:onPinnedChain,log:()=>{}});const progress=store.loadCatalog().scanProgress!;
- assert.equal(progress.cursor,77);assert.equal(progress.tip,null);assert.equal(progress.lag,null);
+ const published=store.loadCatalog();
+ const old=globalThis.fetch;globalThis.fetch=async(_input,init)=>pinnedNodeAnswer(init?.body)??Response.json({result:200,response:[]});
+ try{await assert.rejects(reindexAll({nodeDeployment:onPinnedChain,log:()=>{}}),/answered an empty page of transactions from latest/);
+ assert.deepEqual(store.loadCatalog(),published);assert.equal(store.loadScanState().lastSeenTxId,77);
  }finally{globalThis.fetch=old;}
 });
 test('failed pass rolls back cursor; recovery records the published advance and saves scan state once',async()=>{
  const {reindexAll}=await import('../src/catalog/reindexCore.js');
  seedScanState({schemaVersion:10,chainIdentity:PINNED_DEMOS_CHAIN_IDENTITY,lastSeenTxId:0,listings:{},deals:{}});store.saveRegistrations([]);
  const db=new Database(join(root,'directory.sqlite'));const old=globalThis.fetch;
- globalThis.fetch=async()=>Response.json({result:200,response:[{id:5},{id:4},{id:3},{id:2},{id:1}]});
+ globalThis.fetch=async(_input,init)=>quietNodeAnswer(init?.body,five);
  let fail=true; const opts={nodeDeployment:onPinnedChain,log:(line:string)=>{if(fail && line.startsWith('chain scan:')) throw new Error('synthetic post-scan failure');}};
  try{
   await assert.rejects(reindexAll(opts),/synthetic post-scan failure/);assert.equal(store.loadScanState().lastSeenTxId,0);
@@ -183,7 +185,7 @@ async function unreadCreatePass(opts:{from?:string;to?:(derived:string)=>string;
  store.saveRegistrations(opts.unindexed?[]:[{primaryClaim:claim,displayName:'fixture',listingAnchors:[anchor]}]);
  const old=globalThis.fetch;let recovered=false;let reads=0;
  globalThis.fetch=async(input,init)=>{
-  if(init?.method==='POST') return Response.json({result:200,response:[{id:5},{id:4},tx,{id:2},{id:1}]});
+  if(init?.method==='POST') return quietNodeAnswer(init.body,five.map(row=>row.id===3?tx:row));
   const locator=String(input).split('/').at(-1);
   if(locator===markerRef)reads++;
   if(locator===anchor) return Response.json({success:true,owner,programName:'dacs1:listing:fixture',data:f.listing});
@@ -213,7 +215,7 @@ async function unreadCreatePass(opts:{from?:string;to?:(derived:string)=>string;
   return {first,hash:f.hash,markerRef,reads:()=>reads,again:()=>run(10),recover:()=>run(10,true),replay:()=>run(0),
    recoverAfterFailure:()=>run(undefined,true),fail:async()=>{
     const previous=globalThis.fetch;
-    globalThis.fetch=async()=>Response.json({result:503,response:null});
+    globalThis.fetch=async(_input,init)=>pinnedNodeAnswer(init?.body)??Response.json({result:503,response:null});
     try{await assert.rejects(reindexAll(opts2),/chain scan/);}finally{globalThis.fetch=previous;}
    }};
  }finally{globalThis.fetch=old;}

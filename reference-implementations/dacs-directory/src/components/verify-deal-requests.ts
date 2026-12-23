@@ -22,19 +22,26 @@ interface ArtifactReply {
   value: Record<string, unknown> | null;
   rigAnchor?: ListingEvidence["rigAnchor"];
   networkProfile?: { pinVersion: string; chainIdentity: string };
+  /** Why the Directory checks nothing now; the reply then has no value. */
+  listMessage?: string;
 }
 
 async function fetchArtifactReply(params: string): Promise<ArtifactReply> {
   try {
     const res = await fetch(`/api/dacs/artifact?${params}`, { signal: AbortSignal.timeout(VERIFY_DEAL_REQUEST_TIMEOUT_MS) });
-    return await res.json() as ArtifactReply;
+    const reply = await res.json() as ArtifactReply;
+    if (reply.listMessage) throw new Error(reply.listMessage);
+    return reply;
   } catch (error) {
     if (isTimeout(error)) throw new VerifyDealTimeoutError();
     throw error;
   }
 }
 
-/** One artifact read through `/api/dacs/artifact`. Rejects with a `VerifyDealTimeoutError` past the deadline. */
+/**
+ * One artifact read through `/api/dacs/artifact`. Rejects with a `VerifyDealTimeoutError` past the deadline, and
+ * with the Directory's own message when it refuses because the list is from another network.
+ */
 export async function fetchArtifact(params: string): Promise<Record<string, unknown> | null> {
   return (await fetchArtifactReply(params)).value ?? null;
 }

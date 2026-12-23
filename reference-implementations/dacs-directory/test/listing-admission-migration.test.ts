@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -149,7 +149,7 @@ test("a reindex returns only the old offers that pass the current reader", async
   const stored = new Map<string, Obj>([[locator(901), bad], [locator(902), good]]);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     const data = stored.get(String(input).split("/").pop() ?? "");
     return data ? Response.json({ success: true, owner, data }) : Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
   };

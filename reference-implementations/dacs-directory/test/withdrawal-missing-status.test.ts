@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { onPinnedChain } from './fixtures/pinned-node.js';
+import { onPinnedChain, quietNodeAnswer } from './fixtures/pinned-node.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,7 +38,7 @@ test('only a complete signed index entry can clear an authenticated incomplete w
   store.saveDomains(['seller.example']);
   const { reindexAll } = await import('../src/catalog/reindexCore.js');
   const original = globalThis.fetch;
-  globalThis.fetch = async (_input, init) => init?.body ? Response.json({ result: 200, response: [] })
+  globalThis.fetch = async (_input, init) => init?.body ? quietNodeAnswer(init.body)
     : Response.json({ success: true, owner: `0x${key}`, data: listing });
   try {
     const summary = { title: 'Service', category: 'services.other', tags: [] };

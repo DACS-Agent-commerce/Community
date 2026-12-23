@@ -10,7 +10,8 @@ import { catalogBundleBindings, logicalBundleAddress, verifyBundleBinding } from
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "../src/catalog/nodeDeployment.js";
 import { MAX_REGISTRATION_BUNDLE_BINDINGS } from "../src/catalog/registration.js";
 import type { BundleBinding, Registration } from "../src/catalog/types.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { SCAN_STATE_SCHEMA_VERSION } from "../src/catalog/scanState.js";
+import { blockHash, onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 
 const directory = mkdtempSync(join(tmpdir(), "dacs-registration-bindings-"));
 process.env.DACS_DIRECTORY_DATA = directory;
@@ -54,7 +55,8 @@ for (const count of [8, 40, 80]) test(`registration ingest groups each affected 
   const existing = Object.fromEntries(sentinels.map((value) => [value.jobId, [value]]));
   const sticky = ["prior-job\nseller\n" + identities[0].claim];
   store.publishCatalogChain({ catalogVersion: "1", generatedAt: 1, sellers: [] }, {
-    schemaVersion: 10, lastSeenTxId: 0, listings: {}, deals: {},
+    schemaVersion: SCAN_STATE_SCHEMA_VERSION, lastSeenTxId: 0, listings: {}, deals: {},
+    chainBlock: { number: 1, hash: blockHash(1), firstHash: blockHash(1) },
     bundleBindings: { ...existing, "invalid-only": [invalid] }, bundleBindingOverflow: sticky,
   }, PINNED_DEMOS_CHAIN_IDENTITY);
   store.saveRegistrations(regs);
@@ -86,8 +88,8 @@ for (const count of [8, 40, 80]) test(`registration ingest groups each affected 
   syncBuiltinESMExports();
   t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
     const call = JSON.parse(String(init?.body)).params?.[0];
-    assert.equal(call?.message, "getTransactions", "only the offline empty chain is read");
-    return Response.json({ result: 200, response: [] });
+    assert.ok(["getTransactions", "getBlockByNumber"].includes(call?.message), "only the offline quiet chain is read");
+    return quietNodeAnswer(init?.body);
   });
   let hashCounts: number[];
   try {

@@ -20,6 +20,7 @@ import { readAnchorResult } from "@/src/catalog/chain";
 import { storedListingHash } from "@/src/catalog/listingVerification";
 import { gcrGetIdentities } from "@/src/catalog/gcr";
 import { discoveryListing } from "@/src/catalog/discovery";
+import { listNotice, otherNetworkRefusal } from "@/src/catalog/listState";
 import { loadStoredCatalog } from "@/src/catalog/store";
 
 export async function GET(req: NextRequest) {
@@ -31,10 +32,14 @@ export async function GET(req: NextRequest) {
   const hex = claim?.match(/([0-9a-fA-F]{64})$/)?.[1];
   if (!claim || !hex) return directoryJson({ error: "need ?claim=" }, { status: 400 });
 
-  const seller = loadStoredCatalog().sellers.find((s) => s.primaryClaim === claim);
+  const refusal = otherNetworkRefusal();
+  if (refusal) return refusal;
+  // After a reset the stored catalog is hidden here too.
+  const notice = listNotice();
+  const seller = notice ? undefined : loadStoredCatalog().sellers.find((s) => s.primaryClaim === claim);
   if (!seller) {
     return directoryJson(
-      { error: "no indexed listings for that claim — publish/index first" },
+      { error: "no indexed listings for that claim — publish/index first", ...notice },
       { status: 404 },
     );
   }

@@ -57,7 +57,8 @@ test("a retained publisher hash notice describes unresolved pointers from an ear
 });
 
 const status = (generatedAt: number, rejected: ListingRejectionDiagnostics): Status =>
-  ({ generatedAt, syncedToTx: 1, chainLatestTx: 1, txsBehind: 0, indexer: { listingRejectionDiagnostics: rejected } });
+  ({ ...(generatedAt === 0 ? { listState: "not-indexed", listMessage: "" } : { listState: "in-sync", listMessage: "in sync with chain" }),
+    syncedToTx: 1, chainLatestTx: 1, indexer: { listingRejectionDiagnostics: rejected } });
 const renderStatus = (value: Status) => renderToStaticMarkup(React.createElement(CatalogStatusView, { status: value }));
 
 test("public notices show before the first catalog save, without a freshness chip", () => {

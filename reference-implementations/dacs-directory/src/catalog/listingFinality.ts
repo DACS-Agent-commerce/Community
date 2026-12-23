@@ -42,7 +42,7 @@ async function nodeCall(message: string, data: Record<string, unknown>, signal?:
  * (node2 0.9.8 among them) answer block zero with `result: 400` / `"error"`,
  * so a failed or hashless genesis read falls back to block one's predecessor.
  */
-async function chainIdentity(signal?: AbortSignal): Promise<string> {
+async function chainIdentity(signal?: AbortSignal): Promise<{ identity: string; firstBlockHash?: string }> {
   const rig = directoryRig();
   if (rig) {
     // Private chains can share genesis bytes. Check the named chain and its
@@ -59,12 +59,12 @@ async function chainIdentity(signal?: AbortSignal): Promise<string> {
         parsedRecord(second.content)?.previousHash !== first.hash) {
       throw new Error("Demos node does not serve the rig chain");
     }
-    return chain.genesisHash;
+    return { identity: chain.genesisHash, firstBlockHash: first.hash };
   }
   const genesis = record(await nodeCall("getBlockByNumber", { blockNumber: 0 }, signal).catch(() => null));
   const genesisHash = typeof genesis?.hash === "string" ? genesis.hash.trim().toLowerCase() : "";
   const genesisNumber = genesis?.number ?? genesis?.id;
-  if (/^[0-9a-f]{64}$/.test(genesisHash) && (genesisNumber === undefined || genesisNumber === 0)) return genesisHash;
+  if (/^[0-9a-f]{64}$/.test(genesisHash) && (genesisNumber === undefined || genesisNumber === 0)) return { identity: genesisHash };
   const first = record(await nodeCall("getBlockByNumber", { blockNumber: 1 }, signal));
   const firstContent = parsedRecord(first?.content);
   const previousHash = typeof firstContent?.previousHash === "string"
@@ -76,7 +76,7 @@ async function chainIdentity(signal?: AbortSignal): Promise<string> {
   ) {
     throw new Error("Demos genesis block has no stable chain identity");
   }
-  return previousHash;
+  return { identity: previousHash, firstBlockHash: first.hash.trim().toLowerCase() };
 }
 
 /** node2's getTransactions rows carry `content` and `signature` as JSON strings; getTxByHash carries objects. */
@@ -160,19 +160,22 @@ export async function pinnedNodeDeployment(): Promise<
   const networkInfo = await nodeCall("getNetworkInfo", {});
   const buildRejection = nodeBuildRejection(networkInfo);
   if (buildRejection) return { ok: false, reason: buildRejection };
-  const servedChain = await chainIdentity();
+  const { identity: servedChain } = await chainIdentity();
   if (servedChain !== pinnedChainIdentity()) {
     return { ok: false, reason: `Demos node serves chain ${servedChain}, not the pinned chain` };
   }
   return { ok: true, build: reportedNodeBuild(networkInfo) ?? "", chainIdentity: servedChain };
 }
 
-/** Catalog refreshes require the configured chain; self-reported build drift is diagnostic. */
+/**
+ * Catalog refreshes require the configured chain; self-reported build drift is diagnostic.
+ * `firstBlockHash` is the hash of block 1 when naming the chain needed that block.
+ */
 export async function catalogNodeDeployment(signal?: AbortSignal): Promise<
-  | { ok: true; build: string | null; chainIdentity: string; warning: string | null }
+  | { ok: true; build: string | null; chainIdentity: string; firstBlockHash?: string; warning: string | null }
   | { ok: false; reason: string }
 > {
-  const servedChain = await chainIdentity(signal);
+  const { identity: servedChain, firstBlockHash } = await chainIdentity(signal);
   if (servedChain !== pinnedChainIdentity()) {
     return { ok: false, reason: `Demos node serves chain ${servedChain}, not the pinned chain` };
   }
@@ -183,6 +186,7 @@ export async function catalogNodeDeployment(signal?: AbortSignal): Promise<
     ok: true,
     build: reportedNodeBuild(networkInfo),
     chainIdentity: servedChain,
+    firstBlockHash,
     warning,
   };
 }
@@ -199,7 +203,7 @@ export async function observeNodeDeployment(): Promise<{
   pin: Awaited<ReturnType<typeof pinnedNodeDeployment>>;
 }> {
   const networkInfo = await nodeCall("getNetworkInfo", {});
-  const servedChain = await chainIdentity();
+  const { identity: servedChain } = await chainIdentity();
   return { build: reportedNodeBuild(networkInfo), chainIdentity: servedChain, pin: await pinnedNodeDeployment() };
 }
 

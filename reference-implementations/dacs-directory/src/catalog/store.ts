@@ -12,7 +12,7 @@ import type { ArchivedListingVersion, Catalog, CatalogChain, ListingSummary, Reg
 import { bindsListingTuple, normalizeSubmittedDomain, revocationBindingKey, type WithdrawalProvenance } from "./wellknown.js";
 import { sellerIdentity } from "./discovery.js";
 import { deriveSellerReputation } from "./reputation.js";
-import { projectTestnetCatalog } from "./testnetMetrics.js";
+import { projectTestnetCatalog, withoutCheckedClaims } from "./testnetMetrics.js";
 import { DIRECTORY_TRANSACTION_READINESS } from "./inspection.js";
 import {
   LISTING_REJECTION_MESSAGES,
@@ -221,6 +221,8 @@ db.transaction(() => {
   for (const column of ["omitted_sellers", "omitted_bindings", "omitted_deals"]) {
     if (!columns.some((entry) => entry.name === column)) db.exec(`ALTER TABLE scan_runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
   }
+  // The run's chain gate answer, null when the node gave none.
+  if (!columns.some((entry) => entry.name === "network")) db.exec("ALTER TABLE scan_runs ADD COLUMN network TEXT");
 }).immediate();
 
 /** Retry reads per pass. Transient failures are returned first. */
@@ -746,16 +748,32 @@ const normalizeStoredCatalog = (catalog: Catalog): Catalog => {
 export const loadStoredCatalog = (): Catalog => normalizeStoredCatalog(
   getJson("catalog", { catalogVersion: "1", generatedAt: 0, sellers: [] }),
 );
-let publicCatalogCache: { storedJson: string; publicJson: string } | undefined;
-/** The public TP-1 projection of the stored catalog (ratings null, rates removed). Never pass it to `saveCatalog`. */
+/**
+ * Why the stored catalog must not be shown as the current one. `rebuilding`: a chain reset was saved and no run
+ * has completed since. `otherNetwork`: the last gate answer an index run saved was "another network".
+ */
+export const catalogHold = (): { rebuilding: boolean; otherNetwork: boolean } => {
+  const state = db.prepare("SELECT json_extract(value_json, '$.rebuilding') rebuilding FROM kv_state WHERE key = 'scan-state'")
+    .get() as { rebuilding: number | null } | undefined;
+  const gate = db.prepare("SELECT network FROM scan_runs WHERE network IS NOT NULL ORDER BY id DESC LIMIT 1")
+    .get() as { network: ServedNetwork } | undefined;
+  return { rebuilding: state?.rebuilding === 1, otherNetwork: gate?.network === "other" };
+};
+let publicCatalogCache: { storedJson: string; otherNetwork: boolean; publicJson: string } | undefined;
+/**
+ * The public TP-1 projection of the stored catalog (ratings null, rates removed). Never pass it to `saveCatalog`.
+ * Empty while the index is rebuilt after a reset; without checked claims while the node serves another network.
+ */
 export const loadCatalog = (): Catalog => {
+  const { rebuilding, otherNetwork } = catalogHold();
   // Exact stored bytes detect local and cross-process saves, even when their
   // timestamps coincide. Parse the same snapshot that keys the cache.
   const row = db.prepare("SELECT value_json FROM kv_state WHERE key = 'catalog'").get() as { value_json: string } | undefined;
-  const storedJson = row?.value_json ?? '{"catalogVersion":"1","generatedAt":0,"sellers":[]}';
-  if (publicCatalogCache?.storedJson !== storedJson) {
-    const catalog: Catalog = JSON.parse(storedJson);
-    publicCatalogCache = { storedJson, publicJson: JSON.stringify(projectTestnetCatalog(normalizeStoredCatalog(catalog))) };
+  const storedJson = !rebuilding && row ? row.value_json : '{"catalogVersion":"1","generatedAt":0,"sellers":[]}';
+  if (publicCatalogCache?.storedJson !== storedJson || publicCatalogCache.otherNetwork !== otherNetwork) {
+    const catalog = normalizeStoredCatalog(JSON.parse(storedJson) as Catalog);
+    publicCatalogCache = { storedJson, otherNetwork,
+      publicJson: JSON.stringify(projectTestnetCatalog(otherNetwork ? withoutCheckedClaims(catalog) : catalog)) };
   }
   // A caller may mutate its snapshot without corrupting the shared cache.
   return JSON.parse(publicCatalogCache.publicJson) as Catalog;
@@ -1005,14 +1023,27 @@ export const loadCatalogChain = db.transaction((): CatalogChain | null => {
   saveScanState(state);
   return migrated;
 });
+/**
+ * The chain the stored list was built from: null when none is recorded for it, undefined before a first list
+ * exists. Unlike `loadCatalogChain` it writes nothing, so it may be asked before the node is admitted.
+ */
+export function storedListChain(): string | null | undefined {
+  if (loadStoredCatalog().generatedAt === 0) return undefined;
+  const { listChainUnknown, chainIdentity, withheldChainIdentity } = loadScanState();
+  if (listChainUnknown) return null;
+  return getJson<CatalogChain | null>("catalog-chain", null)?.evidenceChain ?? chainIdentity ?? withheldChainIdentity ?? null;
+}
 /** Bind/adopt evidence before provisional work; only publication can grant readiness. */
 export const invalidateCatalogChain = (evidenceChain: string): void =>
   setJson("catalog-chain", { evidenceChain, readySchema: null });
-/** Reset progress, explicit derived evidence and replacement catalog in one durable transition. */
+/**
+ * Reset progress, explicit derived evidence and replacement catalog in one durable transition. The saved
+ * `rebuilding` mark hides the public list until `publishCatalogChain` saves the next complete run.
+ */
 export const resetCatalogChain = db.transaction((evidenceChain: string, replacement: boolean, tip: number | null) => {
   clearChainDerivedArtifacts();
   if (replacement) saveCatalog({ catalogVersion: "1", generatedAt: Date.now(), sellers: [] });
-  const state = normalizeScanState({ schemaVersion: 0, lastSeenTxId: 0,
+  const state = normalizeScanState({ schemaVersion: 0, rebuilding: true, lastSeenTxId: 0,
     ...(tip === null ? {} : { lastChainTip: tip }), listings: {}, deals: {}, programs: {},
     revocations: {}, verifiedRevocations: {}, bundleBindings: {}, bundleBindingOverflow: [], anchorBackfillComplete: false });
   saveScanState(state);
@@ -1037,7 +1068,7 @@ export const publishCatalogChain = db.transaction((catalog: Catalog, state: Scan
     const eligible = successfullyIndexedHashes === undefined ? null : JSON.stringify([...new Set(successfullyIndexedHashes)]);
     pruneCandidates.run(Date.now() - REVOCATION_CANDIDATE_RETENTION_MS, eligible, eligible);
   }
-  saveScanState({ ...state, schemaVersion: SCAN_STATE_SCHEMA_VERSION });
+  saveScanState({ ...state, schemaVersion: SCAN_STATE_SCHEMA_VERSION, rebuilding: undefined, listChainUnknown: undefined });
   saveCatalog(catalog);
   setJson("catalog-chain", { evidenceChain, readySchema: SCAN_STATE_SCHEMA_VERSION });
 });
@@ -1515,14 +1546,23 @@ export const artifactOwner = (locator: string): string | null => {
   return owner ? canonicalProgramOwner(owner) : null;
 };
 
-export function beginScanRun(fromTx: number): number {
-  return Number(db.prepare("INSERT INTO scan_runs(started_at,from_tx,status) VALUES (?,?,?)").run(Date.now(), fromTx, "running").lastInsertRowid);
+/** A chain gate answer: the node serves the configured network or another one. */
+export type ServedNetwork = "configured" | "other";
+/** Record the start of a run; `network` is its gate answer, omitted when the node gave none. */
+export function beginScanRun(fromTx: number, network?: ServedNetwork): number {
+  return Number(db.prepare("INSERT INTO scan_runs(started_at,from_tx,status,network) VALUES (?,?,?,?)")
+    .run(Date.now(), fromTx, "running", network ?? null).lastInsertRowid);
 }
-export function finishScanRun(id: number, values: { toTx: number; chainTip?: number | null; txs: number; artifacts: number; rejected: number; error?: string; omittedSellers?: number; omittedBindings?: number; omittedDeals?: number }): void {
-  db.prepare(`UPDATE scan_runs SET finished_at=?,to_tx=?,chain_tip=?,txs_scanned=?,artifacts_observed=?,rejected=?,status=?,error=?,omitted_sellers=?,omitted_bindings=?,omitted_deals=? WHERE id=?`)
+/** Record the end of a run; `network` replaces the gate answer when a check during the run gave another one. */
+export function finishScanRun(id: number, values: { toTx: number; chainTip?: number | null; txs: number; artifacts: number; rejected: number; error?: string; omittedSellers?: number; omittedBindings?: number; omittedDeals?: number; network?: ServedNetwork }): void {
+  db.prepare(`UPDATE scan_runs SET finished_at=?,to_tx=?,chain_tip=?,txs_scanned=?,artifacts_observed=?,rejected=?,status=?,error=?,omitted_sellers=?,omitted_bindings=?,omitted_deals=?,network=COALESCE(?,network) WHERE id=?`)
     .run(Date.now(), values.toTx, values.chainTip ?? null, values.txs, values.artifacts, values.rejected,
-      values.error ? "failed" : "complete", values.error ?? null, values.omittedSellers ?? 0, values.omittedBindings ?? 0, values.omittedDeals ?? 0, id);
+      values.error ? "failed" : "complete", values.error ?? null, values.omittedSellers ?? 0, values.omittedBindings ?? 0, values.omittedDeals ?? 0, values.network ?? null, id);
 }
+/** The newest run that ended, with the operator-only reason of a failed one; null before the first. */
+export const lastEndedRun = (): { status: "complete" | "failed"; error: string | null } | null =>
+  (db.prepare("SELECT status, error FROM scan_runs WHERE status <> 'running' ORDER BY id DESC LIMIT 1")
+    .get() as { status: "complete" | "failed"; error: string | null } | undefined) ?? null;
 const PUBLIC_FAILURES: Record<string, string> = {
   STORAGE_UNREADABLE: "The storage program could not be read after repeated attempts. Confirm the locator exists and is publicly readable before retrying.",
   STORAGE_NOT_FOUND: "No storage program was found at this locator. The response is operational evidence only and is not authoritative DACS absence evidence.",

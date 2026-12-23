@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { onPinnedChain } from './fixtures/pinned-node.js';
+import { onPinnedChain, quietNodeAnswer } from './fixtures/pinned-node.js';
 import test from 'node:test';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,10 +25,8 @@ test.after(() => { globalThis.fetch = originalFetch; });
 globalThis.fetch = async (input, init) => {
   const path = new URL(String(input)).pathname;
   if (init?.body) {
-    const call = JSON.parse(String(init.body)).params[0];
-    const response = discover && call.message === 'getTransactions' && call.data.start === 'latest'
-      ? [{ id: 1, status: 'confirmed', type: 'transfer', content: JSON.stringify({ memo: markerAddresses }) }] : [];
-    return Response.json({ result: 200, response });
+    return quietNodeAnswer(init.body, discover
+      ? [{ id: 1, blockNumber: 1, status: 'confirmed', type: 'transfer', content: JSON.stringify({ memo: markerAddresses }) }] : []);
   }
   if (path.endsWith(listing.storageAddress)) return Response.json(listing);
   if (markerAddresses.some(at => path.endsWith(at))) {

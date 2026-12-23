@@ -33,6 +33,8 @@ for (const [name, file, timeout] of [
   ["refuse older deals for a Listing with a private http seller address, with the reason", "older-deal.ts"],
   // Indexes several thousand CREATEs in all.
   ["catch the rig index up over runs that each stop at the block limit", "index-catch-up.ts", 180_000],
+  // Each rejected CREATE is its own full-sync commit, so a slow disk can need minutes.
+  ["notice a reset or restored rig network and rebuild the list", "network-reset.ts", 600_000],
 ]) test(name, async t => {
   const dir = await mkdtemp(resolve("data", "rig-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

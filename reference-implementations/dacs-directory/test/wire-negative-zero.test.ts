@@ -66,6 +66,6 @@ test("a storage write carrying -0 is attributed to the hash of the same data wri
 test("scanner nodeCall reads a negative-zero transaction tip as zero", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => new Response('{"result":200,"response":[{"id":-0}]}');
-  try { assert.ok(Object.is(await readChainTip(), 0)); }
+  try { assert.ok(Object.is((await readChainTip()).id, 0)); }
   finally { globalThis.fetch = original; }
 });

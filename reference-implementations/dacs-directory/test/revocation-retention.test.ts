@@ -126,7 +126,7 @@ test("reindex preserves failed seller pending markers while pruning successful s
   let now = 1_840_000_000_000;
   t.mock.method(Date, "now", () => now);
   const { PINNED_DEMOS_CHAIN_IDENTITY } = await import("../src/catalog/nodeDeployment.js");
-  const { onPinnedChain } = await import("./fixtures/pinned-node.js");
+  const { onPinnedChain, quietNodeAnswer } = await import("./fixtures/pinned-node.js");
   const { reindexAll } = await import("../src/catalog/reindexCore.js");
   const failedHash = "6".repeat(64), staleHash = "7".repeat(64), unknownHash = "8".repeat(64);
   const failed = catalog(failedHash, "9".repeat(64)).sellers[0];
@@ -149,7 +149,7 @@ test("reindex preserves failed seller pending markers while pruning successful s
   store.recordRevocationProgress(staleHash, { unread: [], rejected: [locator(42)] });
   now += week;
   t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     return new Response("unavailable", { status: 503 });
   });
   const logs: string[] = [];
@@ -169,7 +169,7 @@ for (const failedFirst of [false, true]) {
     let now = 1_850_000_000_000;
     t.mock.method(Date, "now", () => now);
     const { PINNED_DEMOS_CHAIN_IDENTITY } = await import("../src/catalog/nodeDeployment.js");
-    const { onPinnedChain } = await import("./fixtures/pinned-node.js");
+    const { onPinnedChain, quietNodeAnswer } = await import("./fixtures/pinned-node.js");
     const { reindexAll } = await import("../src/catalog/reindexCore.js");
     const failedHash = (failedFirst ? "b" : "c").repeat(64);
     const staleHash = (failedFirst ? "d" : "e").repeat(64);
@@ -199,7 +199,7 @@ for (const failedFirst of [false, true]) {
     store.recordRevocationProgress(staleHash, { unread: [], rejected: [locator(52)] });
     now += week;
     t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-      if (init?.body) return Response.json({ result: 200, response: [] });
+      if (init?.body) return quietNodeAnswer(init.body);
       return new Response("unavailable", { status: 503 });
     });
     const logs: string[] = [];
@@ -219,7 +219,7 @@ for (const anchoredFirst of [false, true]) {
     let now = 1_860_000_000_000;
     t.mock.method(Date, "now", () => now);
     const { PINNED_DEMOS_CHAIN_IDENTITY } = await import("../src/catalog/nodeDeployment.js");
-    const { onPinnedChain } = await import("./fixtures/pinned-node.js");
+    const { onPinnedChain, quietNodeAnswer } = await import("./fixtures/pinned-node.js");
     const { reindexAll } = await import("../src/catalog/reindexCore.js");
     const failedHash = (anchoredFirst ? "16" : "17").repeat(32);
     const staleHash = (anchoredFirst ? "12" : "13").repeat(32);
@@ -245,7 +245,7 @@ for (const anchoredFirst of [false, true]) {
     store.recordRevocationProgress(staleHash, { unread: [], rejected: [locator(62)] });
     now += week;
     t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-      if (init?.body) return Response.json({ result: 200, response: [] });
+      if (init?.body) return quietNodeAnswer(init.body);
       return new Response("unavailable", { status: 503 });
     });
     const logs: string[] = [];
@@ -264,7 +264,7 @@ test("malformed cached held versions isolate a single registration with no ancho
   let now = 1_865_000_000_000;
   t.mock.method(Date, "now", () => now);
   const { PINNED_DEMOS_CHAIN_IDENTITY } = await import("../src/catalog/nodeDeployment.js");
-  const { onPinnedChain } = await import("./fixtures/pinned-node.js");
+  const { onPinnedChain, quietNodeAnswer } = await import("./fixtures/pinned-node.js");
   const { reindexAll } = await import("../src/catalog/reindexCore.js");
   const failedHash = "91".repeat(32);
   const staleHash = "92".repeat(32);
@@ -286,7 +286,7 @@ test("malformed cached held versions isolate a single registration with no ancho
   store.recordRevocationProgress(staleHash, { unread: [], rejected: [locator(66)] });
   now += week;
   t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     return new Response("unavailable", { status: 503 });
   });
   const logs: string[] = [];
@@ -305,7 +305,7 @@ test("reindex preserves failed and unknown seller aged rejected markers while pr
   let now = 1_840_000_000_000;
   t.mock.method(Date, "now", () => now);
   const { PINNED_DEMOS_CHAIN_IDENTITY } = await import("../src/catalog/nodeDeployment.js");
-  const { onPinnedChain } = await import("./fixtures/pinned-node.js");
+  const { onPinnedChain, quietNodeAnswer } = await import("./fixtures/pinned-node.js");
   const { reindexAll } = await import("../src/catalog/reindexCore.js");
   const failedHash = "61".repeat(32), staleHash = "71".repeat(32), unknownHash = "81".repeat(32);
   const failed = catalog(failedHash, "9".repeat(64)).sellers[0];
@@ -330,7 +330,7 @@ test("reindex preserves failed and unknown seller aged rejected markers while pr
   store.recordRevocationProgress(staleHash, { unread: [], rejected: [locator(42)] });
   now += week;
   t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-    if (init?.body) return Response.json({ result: 200, response: [] });
+    if (init?.body) return quietNodeAnswer(init.body);
     return new Response("unavailable", { status: 503 });
   });
   const logs: string[] = [];
@@ -350,7 +350,7 @@ for (const failedFirst of [false, true]) {
     let now = 1_850_000_000_000;
     t.mock.method(Date, "now", () => now);
     const { PINNED_DEMOS_CHAIN_IDENTITY } = await import("../src/catalog/nodeDeployment.js");
-    const { onPinnedChain } = await import("./fixtures/pinned-node.js");
+    const { onPinnedChain, quietNodeAnswer } = await import("./fixtures/pinned-node.js");
     const { reindexAll } = await import("../src/catalog/reindexCore.js");
     const failedHash = (failedFirst ? "b1" : "c1").repeat(32);
     const staleHash = (failedFirst ? "d1" : "e1").repeat(32);
@@ -381,7 +381,7 @@ for (const failedFirst of [false, true]) {
     store.recordRevocationProgress(staleHash, { unread: [], rejected: [locator(52)] });
     now += week;
     t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
-      if (init?.body) return Response.json({ result: 200, response: [] });
+      if (init?.body) return quietNodeAnswer(init.body);
       return new Response("unavailable", { status: 503 });
     });
     const logs: string[] = [];

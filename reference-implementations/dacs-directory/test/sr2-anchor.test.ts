@@ -38,6 +38,7 @@ const transactions = [
 ];
 
 let blockReads = 0;
+let emptyPages = false;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   if (!init?.body && new URL(String(input)).pathname === `/storage-program/${locator}`) {
@@ -47,7 +48,7 @@ globalThis.fetch = async (input, init) => {
   if (call?.message === "getTransactions") {
     const start = call.data?.start;
     const limit = call.data?.limit ?? 100;
-    const page = transactions.filter((tx) => start === "latest" || tx.id <= start).slice(0, limit);
+    const page = emptyPages ? [] : transactions.filter((tx) => start === "latest" || tx.id <= start).slice(0, limit);
     return Response.json({ result: 200, response: page });
   }
   if (call?.message === "getBlockByNumber" && call.data?.blockNumber === 30) {
@@ -93,6 +94,19 @@ test("SR-2 historical scanning is bounded and resumes from its returned cursor",
   const second = await scanConsensusAnchorBackfill(targets, { cursor: first.nextCursor, maxTxs: 2, budgetMs: 5_000 });
   assert.equal(second.nextCursor, 5);
   assert.equal(second.observations.length, 0);
+});
+
+test("SR-2 historical scanning does not end at an empty page and resumes at the same cursor", async () => {
+  const targets = new Map([[locator, contentHash(bundle)]]);
+  emptyPages = true;
+  const cut = await scanConsensusAnchorBackfill(targets, { cursor: 8, budgetMs: 5_000 });
+  emptyPages = false;
+  assert.equal(cut.complete, false);
+  assert.equal(cut.nextCursor, 8);
+
+  const resumed = await scanConsensusAnchorBackfill(targets, { cursor: cut.nextCursor, budgetMs: 5_000 });
+  assert.equal(resumed.complete, true, "history ends at its first transaction");
+  assert.equal(resumed.observations.length, 1);
 });
 
 test("stored anchor time is hash-bound and retains the earliest consensus observation", () => {

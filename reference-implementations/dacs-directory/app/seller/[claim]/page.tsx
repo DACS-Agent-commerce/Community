@@ -5,7 +5,9 @@ import { notFound } from "next/navigation";
 import CopyText from "@/src/components/CopyText";
 import { ChipGroup, CciChip } from "@/src/components/Badge";
 import { railLabel, deliveryLabel, negotiationLabel, tierMeta } from "@/src/components/labels";
+import ListNotice from "@/src/components/ListNotice";
 import { activeOffer } from "@/src/catalog/discovery";
+import { listNotice } from "@/src/catalog/listState";
 import { loadCatalog } from "@/src/catalog/store";
 import { CHECKED_BUNDLES_LABEL, COMPLETION_VERIFICATION_UNAVAILABLE, observedOutcomesLabel } from "@/src/catalog/testnetMetricPolicy";
 
@@ -18,6 +20,8 @@ const findSeller = (claim: string) =>
 export async function generateMetadata({ params }: { params: Promise<{ claim: string }> }): Promise<Metadata> {
   const { claim } = await params;
   const seller = findSeller(claim);
+  const notice = listNotice();
+  if (notice) return { title: seller?.displayName ?? "Agent", description: notice.listMessage };
   if (!seller) return { title: "Agent not found" };
   return {
     title: seller.displayName,
@@ -32,6 +36,14 @@ export async function generateMetadata({ params }: { params: Promise<{ claim: st
 export default async function Seller({ params }: { params: Promise<{ claim: string }> }) {
   const { claim } = await params;
   const seller = findSeller(claim);
+  const notice = listNotice();
+  if (notice) return (
+    <>
+      <p className="meta"><Link href="/discover">← all agents</Link></p>
+      <h1 className="h1">{seller?.displayName ?? "Agent"}</h1>
+      <ListNotice message={notice.listMessage} sellers={seller && [seller]} />
+    </>
+  );
   if (!seller) notFound();
   const activeListingCount = seller.listings.filter(activeOffer).length;
   const hasFixtureListings = seller.listings.some((listing) => listing.anchor.kind === "fixture");

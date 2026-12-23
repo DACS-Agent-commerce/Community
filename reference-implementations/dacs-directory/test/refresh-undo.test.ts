@@ -10,19 +10,19 @@ import { PINNED_DEMOS_CHAIN_IDENTITY } from "../src/catalog/nodeDeployment.js";
 import { reindexAll } from "../src/catalog/reindexCore.js";
 import { SCAN_STATE_SCHEMA_VERSION } from "../src/catalog/scanState.js";
 import { loadCatalogChain, loadScanState, publishCatalogChain, saveDomains, saveRegistrations } from "../src/catalog/store.js";
-import { nodeServingInTurn, onPinnedChain } from "./fixtures/pinned-node.js";
+import { blockHash, nodeServingInTurn, onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { refuseCatalogWrites } from "./fixtures/refuse-catalog-writes.js";
 
 // A refused or crashed refresh undoes every write it made from node reads, from the first one:
 // the scan cursor, artifacts, candidates and replay progress, not only what indexing writes.
 const OTHER_CHAIN = "aa".repeat(32);
-const transactionHistory = [{ id: 5 }, { id: 4 }, { id: 3 }, { id: 2 }, { id: 1 }];
-/** Five transactions, newest first; the history is the only node read once the deployment is injected. */
-globalThis.fetch = async () => Response.json({ result: 200, response: transactionHistory });
+const transactionHistory = [5, 4, 3, 2, 1].map((id) => ({ id, blockNumber: id }));
+/** Five transactions, newest first; only the history and its blocks are read once the deployment is injected. */
+globalThis.fetch = async (_input, init) => quietNodeAnswer(init?.body, transactionHistory);
 
 const refreshWith = (nodeDeployment: typeof catalogNodeDeployment) => reindexAll({ log: () => {}, nodeDeployment });
 const currentState = () => ({ schemaVersion: SCAN_STATE_SCHEMA_VERSION,
-  lastSeenTxId: 1, lastChainTip: 5, listings: {}, deals: {} });
+  lastSeenTxId: 1, lastChainTip: 5, chainBlock: { number: 1, hash: blockHash(1), firstHash: blockHash(1) }, listings: {}, deals: {} });
 const savedCatalog = { catalogVersion: "1" as const, generatedAt: 7, sellers: [] };
 /** Run history and leases are never undone; the journal's own table is bookkeeping. */
 const NOT_UNDONE_TABLES = new Set(["scan_runs", "leases", "unconfirmed_chain_writes", "sqlite_sequence"]);
@@ -88,8 +88,8 @@ test("a pass killed after it saved the scan cursor is undone by the next writer 
   const before = snapshot();
   const killed = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { reindexAll } from "./src/catalog/reindexCore.ts";
-    import { onPinnedChain } from "./test/fixtures/pinned-node.ts";
-    globalThis.fetch = async () => Response.json({ result: 200, response: ${JSON.stringify(transactionHistory)} });
+    import { onPinnedChain, quietNodeAnswer } from "./test/fixtures/pinned-node.ts";
+    globalThis.fetch = async (_input, init) => quietNodeAnswer(init?.body, ${JSON.stringify(transactionHistory)});
     // The crawl runs after the pass saved its scan state.
     await reindexAll({ log: () => {}, nodeDeployment: onPinnedChain,
       crawlWellKnown: async () => { process.kill(process.pid, "SIGKILL"); return { agents: [], errors: [] }; } });

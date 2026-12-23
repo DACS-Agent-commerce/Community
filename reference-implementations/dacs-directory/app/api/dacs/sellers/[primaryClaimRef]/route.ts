@@ -6,6 +6,7 @@ import { directoryJson } from "@/src/catalog/networkResponse";
 import { NextRequest } from "next/server";
 import { discoveryListing } from "@/src/catalog/discovery";
 import { withDirectoryTransactionReadiness } from "@/src/catalog/inspection";
+import { listNotice, noticedListing } from "@/src/catalog/listState";
 import { loadCatalog } from "@/src/catalog/store";
 import { catalogJson, claimQuery } from "@/src/catalog/http";
 import { requestBaseUrl } from "@/src/catalog/publicUrl";
@@ -23,11 +24,14 @@ export async function GET(
   // CF-2: the `did` scheme token is case-insensitive on read; canonicalise it
   // before matching. Non-canonical key material stays raw and simply misses.
   const claim = canonicalDemosAgentClaim(raw) ?? raw;
-  const seller = loadCatalog().sellers.find((s) => s.primaryClaim === claim);
-  if (!seller) return directoryJson({ error: "seller not found" }, { status: 404 });
+  const catalog = loadCatalog();
+  const notice = listNotice(catalog);
+  const seller = catalog.sellers.find((s) => s.primaryClaim === claim);
+  if (!seller) return directoryJson({ error: "seller not found", ...notice }, { status: 404 });
   const origin = requestBaseUrl(req);
   return catalogJson(req, {
-    listings: seller.listings.filter(discoveryListing).map(withDirectoryTransactionReadiness),
+    ...notice,
+    listings: seller.listings.filter(discoveryListing).map((listing) => noticedListing(withDirectoryTransactionReadiness(listing), notice)),
     identity: seller.identityBundle ?? {
       profile: "legacy-sdk-v0.1",
       primaryClaim: seller.primaryClaim,
@@ -43,6 +47,7 @@ export async function GET(
     deals: seller.deals,
   }, {
     lastModified: seller.lastIndexedAt,
+    ...(notice && { cacheControl: "no-store" }),
     links: [
       { href: `${origin}/seller/${encodeURIComponent(seller.primaryClaim)}`, rel: "alternate", type: "text/html" },
       { href: `${origin}/schemas/listing-summary.v2.schema.json`, rel: "describedby", type: "application/schema+json" },

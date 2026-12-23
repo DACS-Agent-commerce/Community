@@ -5,7 +5,7 @@ import { reindexAll } from "../../src/catalog/reindexCore.js";
 import { SCAN_STATE_SCHEMA_VERSION } from "../../src/catalog/scanState.js";
 import { GET as artifact } from "../../app/api/dacs/artifact/route.js";
 import { dids, locator, vector } from "./current-evidence.js";
-import { nodeOnChain } from "./pinned-node.js";
+import { nodeOnChain, quietNodeAnswer, transactionHash } from "./pinned-node.js";
 import { seedScanState } from "./chain-state.js";
 
 export { store };
@@ -31,9 +31,9 @@ export function serveHistory(receipt = false): void {
   globalThis.fetch = async (input, init) => {
     if (init?.body) {
       const call = JSON.parse(String(init.body)).params?.[0];
-      if (call?.message !== "getTransactions") return Response.json({ result: 200, response: [] });
+      if (call?.message !== "getTransactions") return quietNodeAnswer(init.body);
       const id = call.data.start === "latest" ? written.length : Math.min(call.data.start, written.length);
-      return Response.json({ result: 200, response: id < 1 ? [] : [{ id, status: "confirmed", type: "transfer",
+      return Response.json({ result: 200, response: id < 1 ? [] : [{ id, status: "confirmed", type: "transfer", blockNumber: id, hash: transactionHash(id),
         content: JSON.stringify({ memo: written[id - 1] }) }] });
     }
     const at = String(input).split("/").pop() ?? "";

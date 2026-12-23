@@ -31,18 +31,21 @@ import {
   catalogBundleBindings,
   verifyBundleBinding,
 } from "./bundleBinding.js";
-import type { BundleBinding, RegisteredDeal, ScanState } from "./types.js";
+import type { BundleBinding, RegisteredDeal, RigCreateCheck, RigCreateChecks } from "./types.js";
 import { contentHash } from "./canonical.js";
 import { deriveStorageAddress } from "./chain.js";
 import { finalityRule, isTipId, observeTip, settledTip, type TipObservation } from "./scanFinality.js";
 
 const RPC = demosRpc();
-/** Maximum distinct blocks read per scan pass to verify rig Listing CREATE inclusion. New CREATEs come first. */
+/** Maximum distinct blocks read per scan pass to verify rig Listing CREATE inclusion. Owed second looks come first. */
 export const MAX_RIG_CREATE_BLOCK_READS = 256;
-const RIG_CREATE_BLOCK_TIMEOUT_MS = 15_000;
+const BLOCK_READ_TIMEOUT_MS = 15_000;
 const nonNegativeInt = (value: unknown, fallback: number): number => {
   const parsed = Number(value); return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 };
+
+/** The transaction a position covers last and the block it is in. */
+export interface PositionBlock { txId: number; transactionHash: string | null; number: number | null; hash?: string }
 
 export interface ScannedArtifacts {
   /** listing anchor address → owner address */
@@ -53,6 +56,14 @@ export interface ScannedArtifacts {
    * window: every Listing CREATE up to this transaction had its block read, in this run or an earlier one.
    */
   rigCreatesCheckedThrough?: number;
+  /** Rig Listing CREATEs the next run looks up once more (`RigCreateChecks.owed`). */
+  rigCreatesOwed?: RigCreateCheck[];
+  /**
+   * The newest settled transaction this scan's position covers, its hash and the block it names (each null when
+   * it gives none), and that block's hash when the scan read the block and found the transaction listed in it.
+   * Undefined when the scan saw no such transaction.
+   */
+  positionBlock?: PositionBlock;
   /** buyer owner + jobId (discoveredDealKey) → discovered deal (buyer-anchored bundle + owners) */
   deals: Map<string, RegisteredDeal & { sellerFromAgreement?: string }>;
   /** owner + programName → observed native address. */
@@ -295,14 +306,17 @@ interface StorageWriteCandidate {
   transactionHash: string;
 }
 
-/** Bounded RPC block read for rig Listing CREATE inclusion checks. */
-async function readRigCreateBlock(blockNumber: number): Promise<unknown> {
+/**
+ * One bounded RPC block read. Returns null only when the node answers that it has no such block; throws
+ * when the node cannot be read or its answer has another form.
+ */
+export async function readBlock(blockNumber: number): Promise<unknown> {
   const res = await fetch(RPC + "/", {
     redirect: "error",
     method: "POST",
     headers: { "content-type": "application/json" },
     cache: "no-store",
-    signal: AbortSignal.timeout(RIG_CREATE_BLOCK_TIMEOUT_MS),
+    signal: AbortSignal.timeout(BLOCK_READ_TIMEOUT_MS),
     body: JSON.stringify({
       method: "nodeCall",
       params: [{ type: "nodeCall", message: "getBlockByNumber", sender: null, receiver: null, timestamp: null, data: { blockNumber }, extra: "" }],
@@ -311,18 +325,8 @@ async function readRigCreateBlock(blockNumber: number): Promise<unknown> {
   if (!res.ok) throw new Error(`getBlockByNumber transport failed with HTTP ${res.status}`);
   const json = await storageResponseJson(res) as { result?: number; response?: unknown } | null;
   if (json?.result !== 200) throw new Error(`nodeCall getBlockByNumber → ${String(json?.result)}`);
-  if (json.response === null || json.response === undefined) {
-    throw new Error(`getBlockByNumber returned no block for ${blockNumber}`);
-  }
+  if (json.response === undefined) throw new Error("getBlockByNumber gave no answer");
   return json.response;
-}
-
-interface RigCreateCandidate {
-  txId: number;
-  locator: string;
-  blockNumber: number;
-  transactionHash: string;
-  proof: string;
 }
 
 interface ConsensusAnchorObservation {
@@ -336,7 +340,7 @@ const objectValue = (value: unknown): Record<string, unknown> | null =>
     ? value as Record<string, unknown>
     : null;
 
-const parsedObject = (value: unknown): Record<string, unknown> | null => {
+export const parsedObject = (value: unknown): Record<string, unknown> | null => {
   if (typeof value !== "string") return objectValue(value);
   try { return objectValue(parseWireJson(value)); } catch { return null; }
 };
@@ -478,7 +482,8 @@ export async function scanConsensusAnchorBackfill(
     const limit = Math.min(100, maxTxs - scanned);
     const remaining = Math.max(1_000, deadline - Date.now());
     const page = ((await nodeCall("getTransactions", { start: cursor, limit }, remaining)) ?? []) as unknown[];
-    if (page.length === 0) { complete = true; break; }
+    // As in the scan, an empty page is no end of history: the next run resumes at this cursor.
+    if (page.length === 0) break;
     const ids = page.map((tx) => objectValue(tx)?.id)
       .filter((id): id is number => Number.isSafeInteger(id) && Number(id) >= 0);
     for (const tx of page) {
@@ -496,14 +501,25 @@ export async function scanConsensusAnchorBackfill(
   return { observations, txsScanned: scanned, nextCursor, complete };
 }
 
-/** Read the node's current transaction tip without advancing scan state. */
-export async function readChainTip(): Promise<number> {
-  const page = ((await nodeCall("getTransactions", { start: "latest", limit: 1 })) ?? []) as Array<{ id?: number }>;
-  const id = page[0]?.id;
-  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 0) {
-    throw new Error("node returned no valid transaction tip");
-  }
-  return id;
+/** The node's newest transaction: its id, and its block when the node names one. */
+export interface ChainTip { id: number; blockNumber: number | null }
+
+const validHash = (value: unknown): string | null =>
+  typeof value === "string" && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : null;
+
+/** The hash and the block the node gives transaction `txId` now, or null when it does not give that transaction. */
+export async function readTransactionPlace(txId: number): Promise<{ hash: string | null; blockNumber: unknown } | null> {
+  const page = await nodeCall("getTransactions", { start: txId, limit: 1 });
+  const row = objectValue(Array.isArray(page) ? page[0] : null);
+  return row?.id === txId ? { hash: validHash(row.hash), blockNumber: row.blockNumber } : null;
+}
+
+/** Read the node's newest transaction without advancing scan state; throws when the node names none. */
+export async function readChainTip(): Promise<ChainTip> {
+  const page = ((await nodeCall("getTransactions", { start: "latest", limit: 1 })) ?? []) as unknown[];
+  const newest = objectValue(page[0]);
+  if (!newest || !isTipId(newest.id)) throw new Error("node returned no valid transaction tip");
+  return { id: newest.id, blockNumber: isTipId(newest.blockNumber) ? newest.blockNumber : null };
 }
 
 /**
@@ -519,8 +535,8 @@ export async function scanChain(
     sinceTxId?: number;
     retryLocators?: string[];
     knownPrograms?: ReadonlyMap<string, string | null>;
-    /** Rig Listing CREATEs whose blocks earlier runs read (`ScanState.rigCreateProgress`); ignored outside rig mode. */
-    checkedRigCreates?: ScanState["rigCreateProgress"];
+    /** Rig Listing CREATEs whose blocks earlier runs read; ignored outside rig mode. */
+    checkedRigCreates?: RigCreateChecks;
     /** The stored first sighting of the newest transaction id (`ScanState.tipObservation`). */
     tipObservation?: unknown;
     /** Local time in milliseconds at which the newest transaction id is observed; defaults to the clock. */
@@ -535,8 +551,9 @@ export async function scanChain(
   for (const locator of opts.retryLocators ?? []) if (/^stor-[0-9a-f]{40}$/.test(locator)) addresses.add(locator);
   const writeCandidates: StorageWriteCandidate[] = [];
   const rig = directoryRig();
-  const rigCreateCandidates: RigCreateCandidate[] = [];
+  const rigCreateCandidates: RigCreateCheck[] = [];
   const rigListingCreates: Record<string, string> = Object.create(null);
+  const settledTransactions: Array<{ id: number; blockNumber?: unknown; hash?: unknown }> = [];
   const revocationCreates = new Map<string, { listingHash: string; marker: Record<string, unknown> }>();
   let scanned = 0;
   let highestTxId = since;
@@ -558,8 +575,9 @@ export async function scanChain(
       scanError = error instanceof Error ? error.message : String(error);
       break;
     }
+    // History ends at its first transaction, never at a page the node left empty.
     if (page.length === 0) {
-      complete = true;
+      scanError = `the node answered an empty page of transactions from ${cursor}, before the start of the scan`;
       break;
     }
     // Use the same validated rows for finality, work admission and pagination.
@@ -587,6 +605,7 @@ export async function scanChain(
     highestTxId = Math.max(highestTxId, ...(freshIds.length ? freshIds : [highestTxId]));
     scanned += fresh.length;
     for (const tx of fresh) {
+      settledTransactions.push({ id: tx.id, blockNumber: tx.blockNumber, hash: tx.hash });
       const inTx = new Set<string>(); collectNativeStorageAddresses(tx, inTx);
       for (const address of inTx) addresses.add(address);
       const transaction = objectValue(tx);
@@ -619,27 +638,28 @@ export async function scanChain(
   }
 
   let rigCreatesCheckedThrough: number | undefined;
+  const rigCreatesOwed: RigCreateCheck[] = [];
+  const rigBlocks = new Map<number, FinalityConfirmedBlock | null>();
   // A walk that did not reach its start has not seen the oldest CREATEs, so it checks none.
-  if (rig && complete && rigCreateCandidates.length > 0) {
-    rigCreateCandidates.sort((left, right) => left.txId - right.txId);
+  if (rig && complete) {
     const checkedThrough = nonNegativeInt(opts.checkedRigCreates?.throughTxId, 0);
-    const isNew = (entry: RigCreateCandidate) => entry.txId > checkedThrough;
+    const isNew = (entry: RigCreateCheck) => entry.txId > checkedThrough;
     // The same fingerprint was already found in its block, so that block is not read again.
-    const included = new Set(rigCreateCandidates.filter((entry) =>
-      !isNew(entry) && opts.checkedRigCreates?.creates?.[entry.locator] === entry.proof));
-    // New CREATEs go first, oldest first, so a block-read failure or the per-pass limit holds the scan
-    // cursor strictly before the first unchecked CREATE. Reads left over look again at checked CREATEs
-    // whose block did not include them.
-    const unconfirmed = rigCreateCandidates.filter((entry) => !isNew(entry) && !included.has(entry));
-    const rigBlocks = new Map<number, FinalityConfirmedBlock | null>();
-    for (const entry of [...rigCreateCandidates.filter(isNew), ...unconfirmed]) {
+    const included = rigCreateCandidates.filter((entry) =>
+      !isNew(entry) && opts.checkedRigCreates?.creates?.[entry.locator] === entry.proof);
+    // A CREATE its block did not list at first is owed one more look. Owed looks go first and new CREATEs
+    // follow, each oldest first, so a failed read or the per-pass limit holds the scan cursor strictly before
+    // the first unchecked CREATE. The new ones that are not listed are then owed to the next run.
+    const owed = opts.checkedRigCreates?.owed ?? [];
+    const looks = [...owed, ...rigCreateCandidates.filter(isNew).sort((left, right) => left.txId - right.txId)];
+    for (const [index, entry] of looks.entries()) {
       if (!rigBlocks.has(entry.blockNumber)) {
         if (rigBlocks.size >= MAX_RIG_CREATE_BLOCK_READS) {
-          if (!isNew(entry)) break;
           scanError = `rig listing CREATE block verification exceeded ${MAX_RIG_CREATE_BLOCK_READS} block reads`;
         } else {
           try {
-            const rawBlock = await readRigCreateBlock(entry.blockNumber);
+            const rawBlock = await readBlock(entry.blockNumber);
+            if (rawBlock === null) throw new Error(`the node has no block ${entry.blockNumber}`);
             rigBlocks.set(entry.blockNumber, parseConfirmedBlock(rawBlock, entry.blockNumber));
           } catch (error) {
             scanError = `rig listing CREATE block ${entry.blockNumber} could not be read: ${
@@ -649,17 +669,29 @@ export async function scanChain(
         }
         if (scanError) {
           complete = false;
-          if (isNew(entry)) highestTxId = Math.max(since, Math.min(highestTxId, entry.txId - 1));
+          highestTxId = isNew(entry) ? Math.max(since, Math.min(highestTxId, entry.txId - 1)) : checkedThrough;
           rigCreatesCheckedThrough = highestTxId;
+          rigCreatesOwed.unshift(...owed.slice(index));
           // The run publishes nothing, so it does not read the storage programs it found.
           addresses.clear();
           break;
         }
       }
-      if (confirmedBlockIncludes(rigBlocks.get(entry.blockNumber) ?? null, entry.transactionHash)) included.add(entry);
+      if (confirmedBlockIncludes(rigBlocks.get(entry.blockNumber) ?? null, entry.transactionHash)) included.push(entry);
+      else if (isNew(entry)) rigCreatesOwed.push(entry);
     }
     // The oldest included CREATE for an address wins, as in the newest-first walk.
-    for (const entry of rigCreateCandidates) if (included.has(entry)) rigListingCreates[entry.locator] ??= entry.proof;
+    included.sort((left, right) => left.txId - right.txId);
+    for (const entry of included) rigListingCreates[entry.locator] ??= entry.proof;
+  }
+  let positionBlock: PositionBlock | undefined;
+  for (const tx of settledTransactions) {
+    if (tx.id > highestTxId || tx.id <= (positionBlock?.txId ?? -1)) continue;
+    const number = isTipId(tx.blockNumber) ? tx.blockNumber : null;
+    const transactionHash = validHash(tx.hash);
+    const block = number === null ? null : rigBlocks.get(number) ?? null;
+    positionBlock = { txId: tx.id, transactionHash, number,
+      hash: transactionHash && confirmedBlockIncludes(block, transactionHash) ? block?.hash : undefined };
   }
 
   const listings = new Map<string, string>();
@@ -818,7 +850,7 @@ export async function scanChain(
   }
 
   // Transactions are walked newest first; candidates queue in chain order.
-  return { listings, deals, programs, ...(rig && { rigListingCreates, rigCreatesCheckedThrough }),
+  return { listings, deals, programs, positionBlock, ...(rig && { rigListingCreates, rigCreatesCheckedThrough, rigCreatesOwed }),
     revocations: new Map([...revocations].map(([hash, candidates]) => [hash, [...candidates].reverse()])),
     unreadRevocationMarkers, bundleBindings, bundleBindingOverflow, omittedBindings,
     txsScanned: scanned, highestTxId, complete, chainTip: observedTip, observedTip, tipObservation, observations, failures, scanError };

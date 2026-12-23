@@ -11,6 +11,7 @@ import { verifyIndexedListing } from "@/src/catalog/indexedListing";
 import { sellerIdentity } from "@/src/catalog/discovery";
 import { catalogJson, claimQuery } from "@/src/catalog/http";
 import { inspectServicePath, servicePath } from "@/src/catalog/inspection";
+import { listNotice, otherNetworkRefusal } from "@/src/catalog/listState";
 import { requestBaseUrl } from "@/src/catalog/publicUrl";
 
 export async function GET(
@@ -21,6 +22,8 @@ export async function GET(
   const sellerQuery = claimQuery(req.nextUrl.searchParams.get("seller"), "seller");
   if ("refused" in sellerQuery) return sellerQuery.refused;
   const requestedSeller = sellerQuery.value;
+  const refusal = otherNetworkRefusal();
+  if (refusal) return refusal;
   const origin = requestBaseUrl(req);
   const catalog = loadCatalog();
   const current = catalog
@@ -31,7 +34,7 @@ export async function GET(
     return directoryJson({ error: "ambiguous listing version: more than one signed Listing is archived at this id and version" }, { status: 409 });
   }
   const hit = current ?? archived?.listing;
-  if (!hit) return directoryJson({ error: "listing not found" }, { status: 404 });
+  if (!hit) return directoryJson({ error: "listing not found", ...listNotice(catalog) }, { status: 404 });
   if (current?.anchor.kind === "fixture") {
     const fixture = readCounterpartyEvidenceFixtureAnchor(current.anchor.locator);
     if (!fixture || !verifyCounterpartyEvidenceFixtureListing(fixture, current)) {

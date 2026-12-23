@@ -1,8 +1,8 @@
 "use client";
 /**
- * Catalog-freshness chip — how far the catalog (a cache, §6.3.6) trails the
- * chain. Reindexing is an authenticated operational action, never a public UI
- * side effect. Green when the cursor is at the tip, amber when it trails.
+ * Catalog-freshness chip — the state of the public list (a cache, §6.3.6) in the
+ * status answer's own words. Reindexing is an authenticated operational action,
+ * never a public UI side effect. Green only when the list is in sync with the chain.
  */
 import { useEffect, useState } from "react";
 import { DEAD_LETTER_MAX_LIMIT } from "../catalog/statusDiagnostics.js";
@@ -23,10 +23,10 @@ export interface ListingRejectionDiagnostics {
 }
 
 export interface Status {
-  generatedAt: number;
+  listState: string;
+  listMessage: string;
   syncedToTx: number;
   chainLatestTx: number | null;
-  txsBehind: number | null;
   indexer?: {
     lastRun?: { status: "running" | "complete" | "failed"; chain_tip?: number | null } | null;
     listingRejectionDiagnostics?: ListingRejectionDiagnostics;
@@ -63,16 +63,6 @@ export function ListingRejectionNotice({ rejected }: { rejected: ListingRejectio
   );
 }
 
-function ago(ts: number): string {
-  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.round(h / 24)}d ago`;
-}
-
 export default function CatalogStatus() {
   const [status, setStatus] = useState<Status | null>(null);
 
@@ -91,20 +81,12 @@ export default function CatalogStatus() {
   return status && <CatalogStatusView status={status} />;
 }
 
-/** The freshness chip once a catalog has been saved, and public listing notices even before that. */
+/** The list's state and message as the status answer gives them, and public listing notices even before the first index. */
 export function CatalogStatusView({ status }: { status: Status }) {
   const rejected = status.indexer?.listingRejectionDiagnostics;
   const notice = rejected && rejected.publicTotal > 0 ? <ListingRejectionNotice rejected={rejected} /> : null;
-  if (status.generatedAt === 0) return notice ? <div className="catalog-status">{notice}</div> : null;
-
-  const behind = status.txsBehind;
-  const inSync = behind !== null && behind === 0;
-  const cls = behind === null ? "" : inSync ? "ok" : "warn";
-  const label = behind === null
-      ? `chain tip unknown · synced to tx ${status.syncedToTx.toLocaleString()}`
-      : inSync
-        ? "in sync with chain"
-        : `${behind.toLocaleString()} tx${behind === 1 ? "" : "s"} behind chain`;
+  if (!status.listMessage) return notice ? <div className="catalog-status">{notice}</div> : null;
+  const cls = status.listState === "in-sync" ? "ok" : status.listState === "tip-unknown" ? "" : "warn";
 
   return (
     <div className="catalog-status">
@@ -116,10 +98,10 @@ export function CatalogStatusView({ status }: { status: Status }) {
           status.chainLatestTx !== null ? ` · chain tip: tx ${status.chainLatestTx.toLocaleString()}` : " · chain tip: unknown"
         }${status.indexer?.lastRun ? ` · last scan tip: ${status.indexer.lastRun.chain_tip == null
           ? "unknown" : `tx ${status.indexer.lastRun.chain_tip.toLocaleString()}`}` : ""
-        } · last indexed ${new Date(status.generatedAt).toLocaleString()}. The catalog is a cache of chain state and is refreshed by the operator.`}
+        }. The catalog is a cache of chain state and is refreshed by the operator.`}
       >
         <span className="sync-dot" />
-        {label} · indexed {ago(status.generatedAt)}
+        {status.listMessage}
       </span>
       {notice}
     </div>

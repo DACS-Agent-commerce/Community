@@ -7,6 +7,7 @@ import { directoryJson } from "@/src/catalog/networkResponse";
 import { catalogScanProgress } from "@/src/catalog/freshness";
 import { NextRequest } from "next/server";
 import { discoveryListing, primaryClaimMatches, sellerIdentity } from "@/src/catalog/discovery";
+import { listNotice, noticedListing } from "@/src/catalog/listState";
 import { loadCatalog } from "@/src/catalog/store";
 import { parsePagination } from "@/src/catalog/pagination";
 import { catalogJson, claimQuery } from "@/src/catalog/http";
@@ -82,10 +83,12 @@ export async function GET(req: NextRequest) {
     return true;
   });
   const origin = requestBaseUrl(req);
+  const notice = listNotice(catalog);
   const page = filtered
     .slice(cursor, cursor + limit)
-    .map(({ listing, identity }) => withDirectoryInspectionAffordance(listing, identity));
+    .map(({ listing, identity }) => noticedListing(withDirectoryInspectionAffordance(listing, identity), notice));
   const body = {
+    ...notice,
     listings: page,
     scanProgress: catalogScanProgress(catalog),
     cursor: cursor + limit < filtered.length ? String(cursor + limit) : undefined,
@@ -101,5 +104,5 @@ export async function GET(req: NextRequest) {
     next.searchParams.set("cursor", body.cursor);
     links.push({ href: next.toString(), rel: "next", type: "application/json" });
   }
-  return catalogJson(req, body, { links, lastModified: catalog.generatedAt });
+  return catalogJson(req, body, { links, lastModified: catalog.generatedAt, ...(notice && { cacheControl: "no-store" }) });
 }

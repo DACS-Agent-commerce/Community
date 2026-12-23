@@ -4,7 +4,9 @@ import type { Metadata } from "next";
 import CopyText from "@/src/components/CopyText";
 import VerifyAttestation from "@/src/components/VerifyAttestation";
 import VerifyDeal from "@/src/components/VerifyDeal";
+import ListNotice from "@/src/components/ListNotice";
 import { readAnchor } from "@/src/catalog/chain";
+import { listNotice } from "@/src/catalog/listState";
 import { resolveProgramAddress } from "@/src/catalog/store";
 
 const EXPLORER = "https://explorer.demos.sh";
@@ -37,6 +39,14 @@ export default async function Deal({
   const { buyer, seller } = await searchParams;
   const bundleRef = decodeURIComponent(ref);
 
+  const notice = listNotice();
+  if (notice) return (
+    <>
+      <p className="meta"><Link href="/discover">← all agents</Link></p>
+      <h1 className="h1">Deal bundle</h1>
+      <ListNotice message={notice.listMessage} />
+    </>
+  );
   const raw = await readAnchor(bundleRef);
 
   // The delivery attestation is a seller-owned sidecar anchor (DACS-X — the

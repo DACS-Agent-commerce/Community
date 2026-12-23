@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { SCAN_STATE_SCHEMA_VERSION } from "../src/catalog/scanState.js";
+import { blockHash, onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import https from "node:https";
@@ -92,8 +93,7 @@ globalThis.fetch = async (input, init) => {
     if (!entry) return Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
     return Response.json({ success: true, owner: entry.owner, programName: "opaque", data: entry.data });
   }
-  const call = JSON.parse(String(init?.body)).params?.[0];
-  return Response.json({ result: 200, response: call?.message === "getTransactions" && call.data?.start === "latest" ? transactions : [] });
+  return quietNodeAnswer(init?.body, transactions);
 };
 
 // A domain whose A2A card has no `dacs` block: it publishes no listings via well-known.
@@ -204,7 +204,7 @@ test("well-known binding ingestion preserves all 40 records through reindex and 
   } }) });
   const priorState = store.loadScanState();
   const priorOverflow = bundleBindingOverflowKey("prior-job", "buyer", dids[BUYER]);
-  store.saveScanState({ ...priorState, schemaVersion: 10, bundleBindings: { ...priorState.bundleBindings, [jobId]: bindings.slice(0, 5) as never },
+  store.saveScanState({ ...priorState, schemaVersion: SCAN_STATE_SCHEMA_VERSION, chainBlock: { number: 1, hash: blockHash(1), firstHash: blockHash(1) }, bundleBindings: { ...priorState.bundleBindings, [jobId]: bindings.slice(0, 5) as never },
     bundleBindingOverflow: [...(priorState.bundleBindingOverflow ?? []), priorOverflow] });
   await reindexAll({ nodeDeployment: onPinnedChain, log: () => {}, resolveIdentities: async () => [] });
   assert.ok(store.loadScanState().bundleBindingOverflow?.includes(priorOverflow));

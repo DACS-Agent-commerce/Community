@@ -8,7 +8,7 @@ import test from "node:test";
 import { NextRequest } from "next/server";
 import { contentHash } from "@kynesyslabs/dacs/canonical";
 import { ed25519Sign, privateKeyFromSeed, publicKeyFromSeed, rawPublicKey } from "@kynesyslabs/dacs/crypto";
-import { nodeOnChain, onPinnedChain } from "./fixtures/pinned-node.js";
+import { nodeOnChain, onPinnedChain, quietNodeAnswer, transactionHash } from "./fixtures/pinned-node.js";
 import { refuseCatalogWrites } from "./fixtures/refuse-catalog-writes.js";
 
 // POST /api/dacs/index-now writes the public catalog, so it passes the same
@@ -73,9 +73,9 @@ globalThis.fetch = async (input, init) => {
   if (call?.message === "getTransactions" && node.tip) {
     const { start, limit } = (call as { data: { start: number | "latest"; limit: number } }).data;
     const first = start === "latest" ? node.tip : start;
-    return Response.json({ result: 200, response: Array.from({ length: Math.min(limit, first) }, (_, i) => ({ id: first - i })) });
+    return Response.json({ result: 200, response: Array.from({ length: Math.min(limit, first) }, (_, i) => ({ id: first - i, blockNumber: first - i, hash: transactionHash(first - i) })) });
   }
-  return Response.json({ result: 200, response: [] });
+  return quietNodeAnswer(init?.body);
 };
 
 const indexNow = () => POST(new NextRequest("https://directory.example/api/dacs/index-now", {
@@ -96,7 +96,7 @@ async function assertRefused(status: number, error: RegExp, name: string): Promi
   assert.equal(body.ok, undefined, name);
   assert.match(String(body.error), error, name);
   assert.equal(storageReads, 0, `${name}: the registration was not indexed`);
-  assert.deepEqual(store.loadCatalog(), unchangedCatalog, name);
+  assert.deepEqual(store.loadStoredCatalog(), unchangedCatalog, name);
 }
 
 test("index-now refuses another chain or an unreadable node, each with its own cause", async () => {
@@ -522,10 +522,10 @@ for (const writer of ["batch", "index-now"] as const) {
       import { NextRequest } from 'next/server';
       import { POST } from './app/api/dacs/index-now/route.ts';
       import { reindexAll } from './src/catalog/reindexCore.ts';
-      import { pinnedNodeAnswer } from './test/fixtures/pinned-node.ts';
+      import { quietNodeAnswer } from './test/fixtures/pinned-node.ts';
       globalThis.fetch = async (input, init) => {
         if (String(input).includes('/storage-program/')) process.kill(process.pid, 'SIGKILL');
-        return pinnedNodeAnswer(init?.body) ?? Response.json({ result: 200, response: [] });
+        return quietNodeAnswer(init?.body);
       };
       ${writer === "batch" ? "await reindexAll({ log: () => {}, resolveIdentities: async () => ({}), crawlWellKnown: async () => ({ agents: [], errors: [] }) });"
         : `await POST(new NextRequest('https://directory.example/api/dacs/index-now', { method: 'POST', headers: { authorization: 'Bearer index-now-admin' }, body: JSON.stringify({ claim: '${seller}' }) }));`}

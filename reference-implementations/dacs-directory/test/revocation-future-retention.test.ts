@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
 import { contentHash } from "../src/catalog/canonical.js";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { blockHash, onPinnedChain, pinnedNodeAnswer, transactionHash } from "./fixtures/pinned-node.js";
 import { PINNED_DEMOS_CHAIN_IDENTITY } from "../src/catalog/nodeDeployment.js";
 
 const directory = mkdtempSync(join(tmpdir(), "dacs-future-revocation-"));
@@ -44,15 +44,18 @@ test("future-dated Listing stays revoked after its already-seen owner marker age
   store.admitRevocationCandidates(hash, [{ locator: marker, owner, contentHash: contentHash(revocation) }]);
   store.publishCatalogChain({ catalogVersion: "1", generatedAt: now, sellers: [] },
     { ...store.loadScanState(), lastSeenTxId: 100, lastChainTip: 110, listings: { [anchor]: owner },
+      chainBlock: { number: 100, hash: blockHash(100), firstHash: blockHash(1) },
       deals: {}, programs: {}, revocations: {}, verifiedRevocations: {} }, PINNED_DEMOS_CHAIN_IDENTITY);
   store.saveRegistrations([{ primaryClaim: claim, displayName: "seller", listingAnchors: [anchor] }]);
   let markerReads = 0;
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (init?.body) {
+      const block = pinnedNodeAnswer(init.body);
+      if (block) return block;
       const call = JSON.parse(String(init.body)).params?.[0];
       assert.equal(call?.message, "getTransactions");
       const start = call.data?.start === "latest" ? 110 : Number(call.data?.start);
-      return Response.json({ result: 200, response: Array.from({ length: 110 }, (_, i) => ({ id: 110 - i }))
+      return Response.json({ result: 200, response: Array.from({ length: 110 }, (_, i) => ({ id: 110 - i, blockNumber: 110 - i, hash: transactionHash(110 - i) }))
         .filter((tx) => tx.id <= start).slice(0, 100) });
     }
     const at = new URL(String(input)).pathname.split("/").pop();

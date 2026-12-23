@@ -328,6 +328,24 @@ export interface Catalog {
 /** Durable evidence provenance; readiness is granted only by a complete publication. */
 export interface CatalogChain { evidenceChain: string; readySchema: number | null }
 
+/** The block a saved scan position rests on: its number and hash, and the hash of the same chain's block 1. */
+export interface SavedBlock { number: number; hash: string; firstHash: string }
+
+/** A rig Listing CREATE to look up in its block. */
+export interface RigCreateCheck {
+  txId: number;
+  locator: string;
+  blockNumber: number;
+  transactionHash: string;
+  proof: string;
+}
+
+/**
+ * Every rig Listing CREATE up to `throughTxId` had its block read. `creates` holds the fingerprints found.
+ * `owed` lists, oldest first, the CREATEs their blocks did not list at first: the next run looks once more.
+ */
+export interface RigCreateChecks { throughTxId: number; creates?: Record<string, string>; owed?: RigCreateCheck[] }
+
 /** Persisted scanner memory: cursor + accumulated discoveries. */
 export interface ScanState {
   /** Retired persisted label, consumed by catalog-chain migration and omitted from canonical saves. */
@@ -336,12 +354,18 @@ export interface ScanState {
   withheldChainIdentity?: string;
   /** Historic values remain readable so migrations can trigger a full replay. */
   schemaVersion?: number;
+  /** Saved by a network reset and dropped by the next complete run; the public list is hidden between the two. */
+  rebuilding?: boolean;
+  /** Saved when a run adopts a list that has no recorded chain, and dropped by the next complete run. */
+  listChainUnknown?: boolean;
   lastSeenTxId: number;
-  /** Tip observed by the last published scan; null means it observed none and never corroborates a reset. */
+  /** The block `lastSeenTxId` rests on, always saved with it. Every run reads that block again first. */
+  chainBlock?: SavedBlock;
+  /** Tip observed by the last published scan, or since by a run that failed on `chainBlock`; null means none and never corroborates a reset. */
   lastChainTip?: number | null;
   /** Newest transaction id and the local time (ms) the indexer first saw it as the newest. */
   tipObservation?: { id: number; since: number };
-  /** Wall-clock time when lastSeenTxId most recently increased. */
+  /** Wall-clock time when lastSeenTxId most recently changed. */
   cursorAdvancedAt?: number;
   /** Descending transaction cursor for the bounded SR-2 consensus-time backfill. */
   anchorBackfillCursor?: number;
@@ -365,12 +389,13 @@ export interface ScanState {
   listings: Record<string, string>;
   /** Settled rig Listing CREATE fingerprints by native locator. */
   rigListingCreates?: Record<string, string>;
+  /** Rig Listing CREATEs up to `lastSeenTxId` that the next run looks up once more (`RigCreateChecks.owed`). */
+  rigCreatesOwed?: RigCreateCheck[];
   /**
-   * Every rig Listing CREATE up to `throughTxId` had its block read, so a replay does not read it again.
-   * `creates` holds the fingerprints found by runs that stopped before the tip; without it they are
-   * the published `rigListingCreates`. The catalog is never built from `creates`.
+   * CREATE checks saved by a run that stopped before the tip, with the block they rest on. A replay goes on
+   * from them. The catalog is never built from their `creates`; a complete run replaces them.
    */
-  rigCreateProgress?: { throughTxId: number; creates?: Record<string, string> };
+  rigCreateProgress?: RigCreateChecks & { block: SavedBlock };
   /** buyer owner + jobId (discoveredDealKey) → discovered deal */
   deals: Record<string, RegisteredDeal>;
 }

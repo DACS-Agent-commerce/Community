@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { onPinnedChain } from "./fixtures/pinned-node.js";
+import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,7 @@ test("complete pinned crawls become indeterminate on failure, omission and malfo
   const pins = process.env.DACS_WITHDRAWAL_SOURCE_PINS;
   process.env.DACS_WITHDRAWAL_SOURCE_PINS = JSON.stringify({ [domain]: seller });
   globalThis.fetch = async (_input, init) => init?.body
-    ? Response.json({ result: 200, response: [] }) : Response.json(fixture);
+    ? quietNodeAnswer(init.body) : Response.json(fixture);
   store.saveRegistrations([{ primaryClaim: seller, displayName: "Service", listingAnchors: [fixture.storageAddress], deals: [] }]);
   store.saveDomains([domain]);
   const run = async (rows: unknown[] | null) => {

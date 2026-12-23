@@ -36,11 +36,18 @@ const onChain = (chainIdentity: string): Deployment => async () => ({ ok: true, 
 const run = (nodeDeployment = onChain(rigFacts.chainIdentity)) =>
   reindexAll({ nodeDeployment, log: () => {}, resolveIdentities: async () => ({}) });
 
-/** Blocks read by the next run, whether it completes or throws `refusal`. */
+/**
+ * CREATE blocks read by the next run, whether it completes or throws `refusal`. The reads of the saved position
+ * are left out: its own block first, or block 1 last when no position was saved before.
+ */
 async function blocksRead(refusal?: RegExp, nodeDeployment?: Deployment): Promise<number[]> {
+  const { rigCreateProgress, chainBlock } = store.loadScanState();
+  const saved = rigCreateProgress?.block ?? chainBlock;
   history.blockReads = [];
   if (refusal) await assert.rejects(run(nodeDeployment), refusal);
   else await run(nodeDeployment);
+  if (saved) assert.equal(history.blockReads.shift(), saved.number, "the saved block is read again first");
+  else if (history.blockReads.at(-1) === 1) history.blockReads.pop();
   return history.blockReads;
 }
 
@@ -81,7 +88,8 @@ test("a fresh index over more than 256 CREATE blocks reaches the tip in repeated
   }
   assert.equal(store.loadScanState().lastSeenTxId, LIMIT + 10);
   assert.equal(runs, 2);
-  assert.deepEqual(history.blockReads, blocks(1, LIMIT + 10), "the second run continues from the saved check");
+  assert.deepEqual(history.blockReads, [...blocks(1, LIMIT), 1, CreateHistory.blockOf(LIMIT), ...blocks(LIMIT + 1, LIMIT + 10)],
+    "the second run reads the block of the saved check again and continues from there");
   assert.equal(provenCreates(), LIMIT + 10);
   assert.deepEqual(listedIds().sort(), ["newest", "oldest"]);
 });
@@ -167,8 +175,8 @@ test("a CREATE its block omits stays refused through a partial run and the runs 
   history.transfers(2);
   history.blockReplies.set(CreateHistory.blockOf(1), () => history.confirmedBlock(1, { content: { timestamp: 1, ordered_transactions: [] } }));
   await assert.rejects(run(), catchingUp);
-  assert.deepEqual(await blocksRead(), [CreateHistory.blockOf(LIMIT + 1), CreateHistory.blockOf(1)],
-    "the unconfirmed CREATE is read again after the new one");
+  assert.deepEqual(await blocksRead(), [CreateHistory.blockOf(1), CreateHistory.blockOf(LIMIT + 1)],
+    "the unconfirmed CREATE is read again before the new one");
   assert.equal(store.loadScanState().rigListingCreates?.[address], undefined);
   assert.ok(!listedIds().includes("omitted"));
 });
@@ -176,7 +184,7 @@ test("a CREATE its block omits stays refused through a partial run and the runs 
 test("a CREATE whose block was not confirmed yet is admitted by a later run inside the overlap", async () => {
   emptyRig();
   history.create(historyListing("early"));
-  history.transfers(2);
+  history.transfers(3);
   history.blockReplies.set(CreateHistory.blockOf(1), () => history.confirmedBlock(1, { status: "pending" }));
   await run();
   assert.deepEqual(listedIds(), []);
@@ -185,31 +193,32 @@ test("a CREATE whose block was not confirmed yet is admitted by a later run insi
   assert.deepEqual(listedIds(), ["early"]);
 });
 
-test("an unconfirmed CREATE never takes a block read from a new one", async () => {
+test("unconfirmed CREATEs get their second look before the new ones and none after it", async () => {
   emptyRig();
   history.creates(2);
-  history.transfers(2);
+  history.transfers(3);
   for (const id of [1, 2]) history.blockReplies.set(CreateHistory.blockOf(id), () => history.confirmedBlock(id, { status: "pending" }));
   await run();
   history.creates(LIMIT);
   history.transfers(2);
-  assert.deepEqual(await blocksRead(), blocks(5, LIMIT + 4), "no room is left to look at the old ones again");
+  assert.deepEqual(await blocksRead(catchingUp), [...blocks(1, 2), ...blocks(6, LIMIT + 3)]);
+  assert.deepEqual(await blocksRead(), blocks(LIMIT + 4, LIMIT + 5), "the two that are still unconfirmed take no more reads");
 });
 
-test("a failed second look at an unconfirmed CREATE keeps the checks of the new ones", async () => {
+test("a failed second look at an unconfirmed CREATE stops the run before the new ones and stays owed", async () => {
   emptyRig();
   history.creates(1);
-  history.transfers(2);
+  history.transfers(3);
   const [first] = blocks(1, 1);
   history.blockReplies.set(first, () => history.confirmedBlock(1, { status: "pending" }));
   await run();
   history.creates(5);
   history.transfers(2);
   history.blockReplies.set(first, () => new Response("unavailable", { status: 503 }));
-  assert.deepEqual(await blocksRead(/block 1001 could not be read/), [...blocks(4, 8), first]);
-  assert.equal(store.loadScanState().rigCreateProgress?.throughTxId, 8);
+  assert.deepEqual(await blocksRead(/block 1001 could not be read/), [first]);
+  assert.equal(store.loadScanState().rigCreateProgress?.throughTxId, 2);
   history.blockReplies.clear();
-  assert.deepEqual(await blocksRead(), [first]);
+  assert.deepEqual(await blocksRead(), [first, ...blocks(5, 9)]);
   assert.equal(provenCreates(), 6);
 });
 
@@ -270,7 +279,8 @@ test("saved checks above the node's tip are not used", async () => {
   history = new CreateHistory(deriveStorageAddress);
   history.creates(5);
   history.transfers(2);
-  assert.deepEqual(await blocksRead(), blocks(1, 5), "the shorter history is checked from its start");
+  await run();
+  assert.deepEqual(history.blockReads, [...blocks(1, 5), 1], "the shorter history is checked from its start");
 });
 
 test("saved checks without a recorded chain are not used", async () => {

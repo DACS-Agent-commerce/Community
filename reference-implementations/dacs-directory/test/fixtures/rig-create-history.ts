@@ -1,5 +1,7 @@
 import { canonicalize, contentHash, sha256Hex } from "@kynesyslabs/dacs/canonical";
+import { pinnedChainIdentity } from "../../src/catalog/nodeDeployment.js";
 import { kitListing, kitSeller, type Artifact } from "./kit-listing.js";
+import { pinnedNodeAnswer } from "./pinned-node.js";
 import { rigFacts } from "./rig-facts.js";
 
 /** The same key as the seller of `current-evidence.ts`, so its Listings and deals fit this history. */
@@ -45,17 +47,28 @@ export class CreateHistory {
   /** Block numbers read, in order. */
   blockReads: number[] = [];
   storageReads = 0;
-  /** Answers instead of the transaction history when set. */
-  historyReply: (() => Response | Promise<Response>) | undefined;
+  /** Answers instead of the transaction history when set; undefined answers the page as usual. */
+  historyReply: ((page: { start: number | "latest"; limit: number }) => Response | undefined | Promise<Response | undefined>) | undefined;
+  /** Names the network: every block hash after block 1 depends on it. */
+  network = "history";
+  /** Names what block 1's hash depends on. A network restored from an older copy keeps it. */
+  firstBlock = "history";
+  /** The chain block 1 names as its predecessor. */
+  chainIdentity = pinnedChainIdentity();
 
   constructor(private readonly deriveStorageAddress: DeriveStorageAddress) {}
 
   /** The block that holds transaction `id`. */
   static blockOf(id: number): number { return 1_000 + id; }
 
+  /** The hash this network gives block `number`. */
+  blockHash(number: number): string {
+    return sha256Hex(number === 1 ? `first block of ${this.firstBlock}` : `block ${number} of ${this.network}`);
+  }
+
   confirmedBlock(id: number, overrides: Artifact = {}): Response {
     return Response.json({ result: 200, response: {
-      status: "confirmed", number: CreateHistory.blockOf(id), hash: "3".repeat(64),
+      status: "confirmed", number: CreateHistory.blockOf(id), hash: this.blockHash(CreateHistory.blockOf(id)),
       content: { timestamp: 1_786_360_000, ordered_transactions: [this.rows[id - 1].hash] },
       validation_data: { signatures: { [`0x${"aa".repeat(32)}`]: `0x${"bb".repeat(64)}` } },
       ...overrides,
@@ -105,12 +118,26 @@ export class CreateHistory {
     }
     const { message, data } = JSON.parse(String(init?.body)).params[0];
     if (message === "getTransactions") {
-      if (this.historyReply) return this.historyReply();
+      const reply = await this.historyReply?.(data);
+      if (reply) return reply;
       const newest = data.start === "latest" ? this.rows.length : Number(data.start);
       return Response.json({ result: 200, response: this.rows.slice(Math.max(0, newest - data.limit), newest).reverse() });
     }
+    // Deployed nodes answer block zero with an error; block one's predecessor names the chain.
+    const answered = data.blockNumber === 0 || message === "getNetworkInfo"
+      ? pinnedNodeAnswer(String(init?.body)) : null;
+    if (answered) return answered;
     if (message !== "getBlockByNumber") throw new Error(`unexpected node call ${message}`);
     this.blockReads.push(data.blockNumber);
-    return this.blockReplies.get(data.blockNumber)?.() ?? this.confirmedBlock(data.blockNumber - CreateHistory.blockOf(0));
+    return this.blockReplies.get(data.blockNumber)?.() ?? this.block(data.blockNumber);
   };
+
+  private block(number: number): Response {
+    if (number === 1) {
+      return Response.json({ result: 200, response: { status: "confirmed", number, hash: this.blockHash(number),
+        content: { previousHash: this.chainIdentity, timestamp: 1 } } });
+    }
+    const id = number - CreateHistory.blockOf(0);
+    return this.rows[id - 1] ? this.confirmedBlock(id) : Response.json({ result: 200, response: null });
+  }
 }

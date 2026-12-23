@@ -6,18 +6,20 @@ import { join } from "node:path";
 import test from "node:test";
 import type { catalogNodeDeployment } from "../src/catalog/listingFinality.js";
 import type { SellerRecord } from "../src/catalog/types.js";
-import { nodeOnChain, nodeServingInTurn, onPinnedChain } from "./fixtures/pinned-node.js";
+import { nodeOnChain, nodeServingInTurn, onPinnedChain, pinnedNodeAnswer, quietNodeAnswer, transactionHash } from "./fixtures/pinned-node.js";
 
 const dataDirectory = mkdtempSync(join(tmpdir(), "dacs-directory-chain-reset-"));
 const originalFetch = globalThis.fetch;
-/** Five transactions, newest first; only getTransactions is expected once the deployment is injected. */
-const serveFiveTransactions = () => {
+const transactions = (...ids: number[]) => ids.map((id) => ({ id, blockNumber: id, hash: transactionHash(id) }));
+/** Serve a history, newest first; only its pages and blocks are expected once the deployment is injected. */
+const serveTransactions = (...ids: number[]) => {
   globalThis.fetch = async (_input, init) => {
     const message = JSON.parse(String(init?.body)).params?.[0]?.message;
-    assert.equal(message, "getTransactions");
-    return Response.json({ result: 200, response: [{ id: 5 }, { id: 4 }, { id: 3 }, { id: 2 }, { id: 1 }] });
+    assert.ok(message === "getTransactions" || message === "getBlockByNumber", message);
+    return quietNodeAnswer(init?.body, transactions(...ids));
   };
 };
+const serveFiveTransactions = () => serveTransactions(5, 4, 3, 2, 1);
 serveFiveTransactions();
 
 process.env.DACS_DIRECTORY_DATA = dataDirectory;
@@ -50,7 +52,7 @@ test("reindex clears replaced-chain discoveries and rescans from genesis in one 
   const result = await reindexAll({ log: (line) => logs.push(line), nodeDeployment: onPinnedChain });
 
   assert.equal(result.cursor, 3, "finality depth leaves the newest two transactions for replay");
-  assert.equal(store.loadScanState().schemaVersion, 10);
+  assert.equal(store.loadScanState().schemaVersion, SCAN_STATE_SCHEMA_VERSION);
   assert.deepEqual(Object.keys(store.loadScanState().listings), []);
   assert.equal(store.indexerDiagnostics().deadLetters, 0);
   assert.match(logs[0] ?? "", /chain replacement detected/);
@@ -107,7 +109,7 @@ test("a node that is refused or cannot be read fails the pass and changes nothin
   seedScanState(oldChainState());
   store.saveCatalog({ catalogVersion: "1", generatedAt: 1, sellers: [replacedChainSeller()] });
   store.recordArtifactFailure(`stor-${"c".repeat(40)}`, "listing", "STORAGE_UNREADABLE", "kept", 5);
-  const before = { state: store.loadScanState(), catalog: store.loadCatalog(), artifacts: store.indexerDiagnostics().artifacts };
+  const before = { state: store.loadScanState(), catalog: store.loadStoredCatalog(), artifacts: store.indexerDiagnostics().artifacts };
   let nodeReads = 0;
   globalThis.fetch = async () => { nodeReads++; throw new Error("the refused pass read the node"); };
   const refusals: Array<[typeof catalogNodeDeployment, RegExp]> = [
@@ -119,7 +121,7 @@ test("a node that is refused or cannot be read fails the pass and changes nothin
     for (const [nodeDeployment, cause] of refusals) {
       await assert.rejects(reindexAll({ log: () => {}, nodeDeployment }), cause);
       assert.deepEqual(store.loadScanState(), before.state);
-      assert.deepEqual(store.loadCatalog(), before.catalog);
+      assert.deepEqual(store.loadStoredCatalog(), before.catalog);
       assert.deepEqual(store.indexerDiagnostics().artifacts, before.artifacts);
       const run = lastRunRow();
       assert.equal(run.status, "failed", "the public status shows the refusal");
@@ -174,11 +176,12 @@ test("a re-pin interrupted after each reset step converges on the next pass", as
 /** Serve twelve transactions, at most three per call, honouring the requested start and limit. */
 function serveTwelveTransactions(starts: Array<number | string>): void {
   globalThis.fetch = async (_input, init) => {
+    const block = pinnedNodeAnswer(init?.body);
+    if (block) return block;
     const { start, limit } = JSON.parse(String(init?.body)).params[0].data;
     starts.push(start);
     const first = start === "latest" ? 12 : start;
-    const ids = Array.from({ length: Math.min(limit, 3, first) }, (_, i) => first - i);
-    return Response.json({ result: 200, response: ids.map((id) => ({ id })) });
+    return Response.json({ result: 200, response: transactions(...Array.from({ length: Math.min(limit, 3, first) }, (_, i) => first - i)) });
   };
 }
 
@@ -246,10 +249,10 @@ test("a re-pin or legacy reset whose node changes chain before the reset changes
     seedScanState(saved);
     store.saveCatalog({ catalogVersion: "1", generatedAt: 1, sellers: [replacedChainSeller()] });
     store.recordArtifactFailure(`stor-${"c".repeat(40)}`, "listing", "STORAGE_UNREADABLE", "kept", 5);
-    const before = { state: store.loadScanState(), catalog: store.loadCatalog(), artifacts: store.indexerDiagnostics().artifacts };
+    const before = { state: store.loadScanState(), catalog: store.loadStoredCatalog(), artifacts: store.indexerDiagnostics().artifacts };
     await assert.rejects(reindexAll({ log: () => {}, nodeDeployment: nodeServingInTurn(NEW_CHAIN, OLD_CHAIN) }),
       /catalog not updated: the served chain changed during the pass: WRONG_CHAIN: /, name);
-    assert.deepEqual(store.loadCatalog(), before.catalog, name);
+    assert.deepEqual(store.loadStoredCatalog(), before.catalog, name);
     assert.deepEqual(store.loadScanState(), before.state, name);
     assert.deepEqual(store.indexerDiagnostics().artifacts, before.artifacts, name);
   }
@@ -277,7 +280,7 @@ test("after a tip-regression reset, the published cursor time is this run's, not
   store.saveCatalog({ catalogVersion: "1", generatedAt: 1, sellers: [],
     scanProgress: { cursor: 5000, tip: 5000, lag: 0, cursorAdvancedAt: 123, lastSuccessfulFullScanAt: 124, fromTx: 4998 } });
   // One transaction, inside the finality depth: the reset cursor cannot advance in this pass.
-  globalThis.fetch = async () => Response.json({ result: 200, response: [{ id: 1 }] });
+  serveTransactions(1);
   const before = Date.now();
   try {
     const logs: string[] = [];
@@ -298,7 +301,7 @@ test("a tip-regression reset that cannot move the cursor and has no larger publi
     cursorAdvancedAt: 123, listings: {}, deals: {} });
   // No published scanProgress: only the reset itself can make this pass's cursor time current.
   store.saveCatalog({ catalogVersion: "1", generatedAt: 1, sellers: [] });
-  globalThis.fetch = async () => Response.json({ result: 200, response: [{ id: 1 }] });
+  serveTransactions(1);
   const before = Date.now();
   try {
     const logs: string[] = [];
@@ -323,14 +326,15 @@ test("a tip-regression reset pass that fails leaves the next pass publishing tha
   let calls = 0;
   globalThis.fetch = async () => {
     if (++calls > 1) throw new Error("synthetic node outage");
-    return Response.json({ result: 200, response: [{ id: 1 }] });
+    return Response.json({ result: 200, response: transactions(1) });
   };
   const before = Date.now();
   try {
     await assert.rejects(reindexAll({ log: () => {}, nodeDeployment: nodeOnChain(CHAIN) }));
     assert.equal(store.loadScanState().lastSeenTxId, 0, "the reset was saved");
-    assert.equal(store.loadCatalog().scanProgress?.cursor, 5000, "nothing was published");
-    globalThis.fetch = async () => Response.json({ result: 200, response: [{ id: 1 }] });
+    assert.equal(store.loadStoredCatalog().scanProgress?.cursor, 5000, "nothing was published");
+    assert.equal(store.loadCatalog().generatedAt, 0, "the list from before the reset is hidden");
+    serveTransactions(1);
     await reindexAll({ log: () => {}, nodeDeployment: nodeOnChain(CHAIN) });
     const progress = store.loadCatalog().scanProgress!;
     assert.equal(progress.cursor, 0);
@@ -350,7 +354,7 @@ test("after a re-pin pass that fails, the next pass publishes no cursor time unt
     await assert.rejects(reindexAll({ log: () => {}, nodeDeployment: nodeOnChain(NEW_CHAIN) }), /chain scan failed/);
     assert.equal(store.loadCatalog().scanProgress, undefined, "the re-pin emptied the catalog");
     // One transaction, inside the finality depth: the cursor cannot advance in this pass.
-    globalThis.fetch = async () => Response.json({ result: 200, response: [{ id: 1 }] });
+    serveTransactions(1);
     await reindexAll({ log: () => {}, nodeDeployment: nodeOnChain(NEW_CHAIN) });
     const progress = store.loadCatalog().scanProgress!;
     assert.equal(progress.cursor, 0);
@@ -369,10 +373,10 @@ test("a node that changes chain during the history scan fails the pass before it
   store.saveRegistrations([]);
   seedScanState({ ...oldChainState(), chainIdentity: NEW_CHAIN });
   store.saveCatalog({ catalogVersion: "1", generatedAt: 1, sellers: [replacedChainSeller()] });
-  const before = { state: store.loadScanState(), catalog: store.loadCatalog(), artifacts: store.indexerDiagnostics().artifacts };
+  const before = { state: store.loadScanState(), catalog: store.loadStoredCatalog(), artifacts: store.indexerDiagnostics().artifacts };
   await assert.rejects(reindexAll({ log: () => {}, nodeDeployment: nodeServingInTurn(NEW_CHAIN, NEW_CHAIN, CHANGED_CHAIN) }), servedChainChanged);
   assert.deepEqual(store.loadScanState(), before.state);
-  assert.deepEqual(store.loadCatalog(), before.catalog);
+  assert.deepEqual(store.loadStoredCatalog(), before.catalog);
   assert.deepEqual(store.indexerDiagnostics().artifacts, before.artifacts);
   assert.equal(lastRunRow().status, "failed");
 });
@@ -383,10 +387,10 @@ test("a node that changes chain while sellers are indexed saves no catalog and r
   store.clearChainDerivedArtifacts();
   seedScanState({ schemaVersion: SCAN_STATE_SCHEMA_VERSION, lastSeenTxId: 3, listings: {}, deals: {} });
   store.saveCatalog({ catalogVersion: "1", generatedAt: 1, sellers: [replacedChainSeller()] });
-  const catalog = store.loadCatalog();
+  const catalog = store.loadStoredCatalog();
   await assert.rejects(reindexAll({ log: () => {}, nodeDeployment: nodeServingInTurn(NEW_CHAIN, NEW_CHAIN, NEW_CHAIN, CHANGED_CHAIN) }),
     servedChainChanged);
-  assert.deepEqual(store.loadCatalog(), catalog);
+  assert.deepEqual(store.loadStoredCatalog(), catalog);
   assert.equal(readyChain(), undefined);
   assert.equal(lastRunRow().status, "failed");
 });
@@ -428,7 +432,7 @@ test("a reset pass that fails records the reset cursor it saved, not the cursor 
   let calls = 0;
   globalThis.fetch = async () => {
     if (++calls > 1) throw new Error("synthetic node outage");
-    return Response.json({ result: 200, response: [{ id: 1 }] });
+    return Response.json({ result: 200, response: transactions(1) });
   };
   try {
     await assert.rejects(reindexAll({ log: () => {}, nodeDeployment: nodeOnChain(CHAIN) }));

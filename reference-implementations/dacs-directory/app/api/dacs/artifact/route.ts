@@ -19,9 +19,12 @@ import { readAnchorResult } from "@/src/catalog/chain";
 import { findArchivedListingVersion, loadCatalog, loadScanState, resolveProgramAddress } from "@/src/catalog/store";
 import { listingEvidence } from "@/src/catalog/indexedListing";
 import { verifyReferencedListing } from "@/src/catalog/listingVerification";
+import { otherNetworkRefusal } from "@/src/catalog/listState";
 import { directoryRig } from "@/src/catalog/rig";
 
 export async function GET(req: NextRequest) {
+  const refusal = otherNetworkRefusal();
+  if (refusal) return refusal;
   const q = req.nextUrl.searchParams;
   let ref = q.get("ref");
   const rigListing = q.get("listing") === "1" && directoryRig();
