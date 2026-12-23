@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
 import { NextRequest } from "next/server";
 import * as React from "react";
@@ -262,10 +262,11 @@ test("the earlier answers return once the configured network is back and a run c
   assert.equal((await shown()).state, "behind", "two transactions are not settled yet");
 });
 
-test("once the operator sets the new identity the old catalogue is cleared and the new network read from its start", async () => {
+test("once the operator sets the new identity the old catalogue is cleared and the new network read from its start", async (t) => {
   await checkedList();
   store.saveRegistrations([{ primaryClaim: claim, displayName: "History", listingAnchors: [] }]);
   await otherNetwork();
+  configure(t, newIdentity.chainIdentity);
   node.history.transfers(4);
   // The gate as it answers with the new network's identity configured.
   const reconfigured = async () => ({ ok: true, build: "fixture", chainIdentity: "e".repeat(64), warning: null } as const);
@@ -286,9 +287,10 @@ async function stillMarked(): Promise<void> {
 }
 const newIdentity = { ok: true, build: "fixture", chainIdentity: "e".repeat(64), warning: null } as const;
 
-test("a run refused after the operator sets the new identity leaves the old list marked until a run completes", async () => {
+test("a run refused after the operator sets the new identity leaves the old list marked until a run completes", async (t) => {
   await checkedList();
   await otherNetwork();
+  configure(t, newIdentity.chainIdentity);
   node.history.transfers(4);
   // The node passes the first look at the gate and cannot be read at the second.
   let looks = 0;
@@ -303,11 +305,12 @@ test("a run refused after the operator sets the new identity leaves the old list
   assert.deepEqual(listedIds(), ["other"]);
 });
 
-test("a list with no recorded chain stays marked through failed runs on the new identity", async () => {
+test("a list with no recorded chain stays marked through failed runs on the new identity", async (t) => {
   await checkedList();
   asSavedByAnEarlierRelease();
   db.exec("DELETE FROM kv_state WHERE key = 'catalog-chain'");
   await otherNetwork();
+  configure(t, newIdentity.chainIdentity);
   node.history.transfers(4);
   node.history.historyReply = ({ limit }) => limit === 1 ? undefined : new Response("", { status: 503 });
   for (const attempt of ["first", "second"]) {
@@ -319,6 +322,55 @@ test("a list with no recorded chain stays marked through failed runs on the new 
   assert.equal((await shown()).state, "behind");
   assert.deepEqual(listedIds(), ["other"]);
 });
+
+/** Configure `identity` for the rest of the test. */
+function configure(t: TestContext, identity: string): void {
+  const earlier = process.env.DEMOS_CHAIN_IDENTITY;
+  process.env.DEMOS_CHAIN_IDENTITY = identity;
+  t.after(() => {
+    if (earlier === undefined) delete process.env.DEMOS_CHAIN_IDENTITY;
+    else process.env.DEMOS_CHAIN_IDENTITY = earlier;
+  });
+}
+
+test("a list is marked as soon as another network is configured, also when no run saw the change, until a run completes", async (t) => {
+  await checkedList();
+  configure(t, newIdentity.chainIdentity);
+  node.history = newNetwork("other");
+  node.history.chainIdentity = newIdentity.chainIdentity;
+  node.history.create(historyListing("other"));
+  node.history.transfers(4);
+  await stillMarked();
+  // The node passes the first look at the gate and cannot be read at the second.
+  let looks = 0;
+  await failedRun({ nodeDeployment: async () => {
+    if (++looks > 1) throw new Error("fetch failed");
+    return newIdentity;
+  } });
+  await stillMarked();
+  await run();
+  assert.deepEqual(store.catalogHold(), { rebuilding: false, otherNetwork: false });
+  assert.equal((await shown()).state, "behind");
+  assert.deepEqual(listedIds(), ["other"]);
+});
+
+for (const [name, prepare] of [
+  ["a list with no recorded chain", (t) => {
+    db.exec("DELETE FROM kv_state WHERE key = 'catalog-chain'");
+    configure(t, newIdentity.chainIdentity);
+  }],
+  ["a list of the configured network", (t) => configure(t, ` ${node.history.chainIdentity.toUpperCase()} `)],
+] as const satisfies ReadonlyArray<readonly [string, (t: TestContext) => void]>) {
+  test(`the configured network alone does not mark ${name}`, async (t) => {
+    await checkedList();
+    const before = await shown();
+    prepare(t);
+    assert.deepEqual(store.catalogHold(), { rebuilding: false, otherNetwork: false });
+    assert.deepEqual(await shown(), before);
+    assert.deepEqual(listedIds(), ["old"]);
+    assert.equal((await REFUSED["api/dacs/listings/[listingId]/[version]/route.ts"]()).status, 200);
+  });
+}
 
 test("before a first list exists a passed gate is recorded whatever chain an earlier run was on", async () => {
   emptyIndex();

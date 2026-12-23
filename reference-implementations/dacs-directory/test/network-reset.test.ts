@@ -1,5 +1,8 @@
-import "./fixtures/isolated-data-dir.js";
+import { isolatedDataDir } from "./fixtures/isolated-data-dir.js";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { NextRequest } from "next/server";
 
@@ -278,7 +281,188 @@ test("a block of another history is not saved with the position the scan read", 
   assert.deepEqual(listedIds(), [], "and applies its withdrawal");
 });
 
-test("a new block is saved only when it lists the position's transaction or the node still places it there", async () => {
+const positionAndBlock = () => ({ position: store.loadScanState().lastSeenTxId, block: store.loadScanState().chainBlock });
+
+test("a block of another history is not saved when the history the scan read answers again right after it", async () => {
+  emptyIndex();
+  const listing = historyListing("alternating");
+  node.history.create(listing);
+  node.history.transfers(6);
+  await run();
+  const before = positionAndBlock();
+  node.history.transfers(4);
+  const other = restoredWithWithdrawal(listing);
+  // The other history gives the block, the one the scan read gives the transaction, and then the other one stays.
+  node.history.blockReplies.set(CreateHistory.blockOf(9), () => other.confirmedBlock(9));
+  node.history.historyReply = ({ start }) => {
+    if (start !== 9) return undefined;
+    const row = node.history.rows[8];
+    node.history = other;
+    return Response.json({ result: 200, response: [row] });
+  };
+  const outcome = await run().then(() => "completed", (error: Error) => error.message);
+  const after = positionAndBlock();
+  node.history = other;
+  await run();
+  assert.deepEqual(listedIds(), [], "the withdrawal in the other history is applied");
+  assert.equal(outcome, "block 1009 does not list transaction 9");
+  assert.deepEqual(after, before, "the failed run saves neither position nor block");
+  assert.equal(lastRunStart(), 0);
+  assert.equal(store.loadScanState().chainBlock?.hash, other.blockHash(CreateHistory.blockOf(20)));
+});
+
+test("on the public network a block that leaves the position's transaction out fails the run, and the next run completes", async () => {
+  await indexed();
+  const before = { ...positionAndBlock(), catalog: store.loadStoredCatalog() };
+  node.history.transfers(4);
+  node.history.blockReplies.set(CreateHistory.blockOf(9), () =>
+    node.history.confirmedBlock(9, { content: { timestamp: 1, ordered_transactions: [] } }));
+  assert.equal(await failedRun(), "block 1009 does not list transaction 9");
+  assert.deepEqual({ ...positionAndBlock(), catalog: store.loadStoredCatalog() }, before);
+  assert.equal((await shown()).state, "update-failed");
+  node.history.blockReplies.clear();
+  await run();
+  const number = CreateHistory.blockOf(9);
+  assert.deepEqual(positionAndBlock(), { position: 9,
+    block: { number, hash: node.history.blockHash(number), firstHash: node.history.blockHash(1) } });
+  assert.deepEqual(listedIds(), ["old"]);
+});
+
+test("in private mode a block that leaves the position's transaction out is saved while the node still places it there", () => {
+  const env: NodeJS.ProcessEnv = { ...process.env, DACS_DIRECTORY_NETWORK: "rig", DACS_DIRECTORY_RIG_PROFILE: "/fixture",
+    DACS_DIRECTORY_HOST: "127.0.0.1", PORT: "8788", NEXT_PUBLIC_DIRECTORY_URL: "http://127.0.0.1:8788",
+    DACS_DIRECTORY_DATA: mkdtempSync(join(isolatedDataDir, "private-")) };
+  for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
+  // The network settings are read when the modules load, so private mode needs a process of its own.
+  const child = spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", "tsx", "--input-type=module", "-e", `
+    await import("./test/rig/mock-profile.ts");
+    const { failedRun, node, run, standInGate, store } = await import("./test/fixtures/indexed-network.ts");
+    const options = { nodeDeployment: standInGate };
+    node.history.transfers(6);
+    node.history.blockReplies.set(1004, () => node.history.confirmedBlock(4, { content: { timestamp: 1, ordered_transactions: [] } }));
+    const refused = [];
+    for (const place of [{ blockNumber: 1005 }, { hash: "c".repeat(64) }, { id: 3 }]) {
+      node.history.historyReply = ({ start }) => start === 4
+        ? Response.json({ result: 200, response: [{ ...node.history.rows[3], ...place }] }) : undefined;
+      refused.push(await failedRun(options));
+    }
+    node.history.historyReply = undefined;
+    await run(options);
+    const { lastSeenTxId: position, chainBlock: block } = store.loadScanState();
+    store.invalidateCatalogChain("e".repeat(64));
+    console.log(JSON.stringify({ refused, position, block, hold: store.catalogHold(),
+      expected: { number: 1004, hash: node.history.blockHash(1004), firstHash: node.history.blockHash(1) } }));`],
+  { encoding: "utf8", env, cwd: new URL("..", import.meta.url).pathname });
+  assert.equal(child.status, 0, child.stderr);
+  const { refused, position, block, expected, hold } = JSON.parse(child.stdout);
+  assert.equal(position, 4);
+  assert.deepEqual(block, expected);
+  for (const reason of refused) {
+    assert.equal(reason, "block 1004 does not list transaction 4, and the node no longer places it there");
+  }
+  assert.deepEqual(hold, { rebuilding: false, otherNetwork: false }, "private mode does not compare the list's chain");
+});
+
+// ── A newer transaction in the saved block's number or a lower one ──
+
+for (const [name, number, scannedHistoryGivesBlock, reason] of [
+  ["the saved block's number, and the block leaves it out", 1005, false, "block 1005 does not list transaction 12"],
+  ["the saved block's number, and the block that lists it has another hash", 1005, true, "block 1005 has another hash than the saved block"],
+  ["a lower block number", 1003, false, "transaction 12 is in block 1003, below the saved block 1005"],
+] as const) {
+  test(`the position does not move to a transaction of another history in ${name}`, async () => {
+    emptyIndex();
+    const listing = historyListing(`moved-${number}-${scannedHistoryGivesBlock}`);
+    node.history.create(listing);
+    node.history.transfers(6);
+    await run();
+    assert.deepEqual(listedIds(), [listing.listingId]);
+    const before = positionAndBlock();
+    assert.equal(before.position, 5);
+    // The history that stays has the saved block and withdraws the Listing in transaction 8.
+    const staying = node.history;
+    staying.program(locator(1), historySeller.owner, "withdrawal", revocationMarker(historySeller, listing, Date.now()));
+    staying.transfers(20);
+    // The other history has the same first five transactions and puts all later ones in block `number`.
+    const scanned = newNetwork("second", "first");
+    scanned.create(listing);
+    scanned.transfers(13);
+    for (const row of scanned.rows.slice(5)) Object.assign(row, { blockNumber: number, hash: row.id.toString(16).padStart(64, "b") });
+    // The staying history answers the check of the saved block and the other one the scan.
+    staying.historyReply = ({ limit }) => {
+      if (limit === 1) return undefined;
+      staying.historyReply = undefined;
+      if (scannedHistoryGivesBlock) staying.blockReplies.set(number, () =>
+        scanned.confirmedBlock(5, { content: { timestamp: 1, ordered_transactions: scanned.rows.slice(4).map(({ hash }) => hash) } }));
+      return Response.json({ result: 200, response: scanned.rows.slice().reverse() });
+    };
+    const outcome = await run().then(() => "completed", (error: Error) => error.message);
+    const after = positionAndBlock();
+    staying.blockReplies.clear();
+    await run();
+    assert.deepEqual(listedIds(), [], "the withdrawal in the history that stays is applied");
+    assert.equal(outcome, reason);
+    assert.deepEqual(after, before, "the failed run saves neither position nor block");
+    assert.equal(lastRunStart(), 0);
+    assert.equal(store.loadScanState().lastSeenTxId, 26);
+    assert.equal(store.loadScanState().chainBlock?.hash, staying.blockHash(CreateHistory.blockOf(26)));
+  });
+}
+
+test("on the public network the position moves to a newer transaction that the saved block lists too", async () => {
+  await indexed();
+  const { block } = positionAndBlock();
+  node.history.rows[5].blockNumber = savedBlock;
+  node.history.blockReplies.set(savedBlock, () => node.history.confirmedBlock(5,
+    { content: { timestamp: 1, ordered_transactions: [node.history.rows[4].hash, node.history.rows[5].hash] } }));
+  node.history.transfers(1);
+  node.history.blockReads = [];
+  await run();
+  assert.deepEqual(positionAndBlock(), { position: 6, block });
+  assert.deepEqual(node.history.blockReads.filter((number) => number !== 1), [savedBlock, savedBlock],
+    "the block is read for its check and again for the newer transaction");
+  assert.deepEqual(listedIds(), ["old"]);
+});
+
+test("a public run without new transactions completes when the saved block leaves its transaction out", async () => {
+  await indexed();
+  const before = positionAndBlock();
+  node.history.blockReplies.set(savedBlock, () =>
+    node.history.confirmedBlock(5, { content: { timestamp: 1, ordered_transactions: [] } }));
+  node.history.blockReads = [];
+  await run();
+  assert.deepEqual(positionAndBlock(), before);
+  assert.deepEqual(node.history.blockReads.filter((number) => number !== 1), [savedBlock], "the block is read once, for its check");
+  assert.deepEqual(listedIds(), ["old"]);
+});
+
+test("in private mode the position moves to newer transactions that the saved block or a lower one leaves out", () => {
+  const env: NodeJS.ProcessEnv = { ...process.env, DACS_DIRECTORY_NETWORK: "rig", DACS_DIRECTORY_RIG_PROFILE: "/fixture",
+    DACS_DIRECTORY_HOST: "127.0.0.1", PORT: "8788", NEXT_PUBLIC_DIRECTORY_URL: "http://127.0.0.1:8788",
+    DACS_DIRECTORY_DATA: mkdtempSync(join(isolatedDataDir, "private-")) };
+  for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
+  const child = spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", "tsx", "--input-type=module", "-e", `
+    await import("./test/rig/mock-profile.ts");
+    const { node, run, standInGate, store } = await import("./test/fixtures/indexed-network.ts");
+    const saved = [];
+    node.history.transfers(6);
+    node.history.rows[4].blockNumber = 1004;
+    node.history.rows[5].blockNumber = 1003;
+    for (let made = 0; made < 3; made++) {
+      node.history.blockReads = [];
+      await run({ nodeDeployment: standInGate });
+      const { lastSeenTxId: position, chainBlock: block } = store.loadScanState();
+      saved.push({ position, block, reads: node.history.blockReads.filter((number) => number !== 1) });
+      node.history.transfers(1);
+    }
+    console.log(JSON.stringify({ saved, block: { number: 1004, hash: node.history.blockHash(1004), firstHash: node.history.blockHash(1) } }));`],
+  { encoding: "utf8", env, cwd: new URL("..", import.meta.url).pathname });
+  assert.equal(child.status, 0, child.stderr);
+  const { saved, block } = JSON.parse(child.stdout);
+  assert.deepEqual(saved, [4, 5, 6].map((position) => ({ position, block, reads: [1004] })));
+});
+
+test("on the public network a new block is saved only when it lists the position's transaction", async () => {
   emptyIndex();
   node.history.transfers(3);
   const number = CreateHistory.blockOf(2);
@@ -287,7 +471,7 @@ test("a new block is saved only when it lists the position's transaction or the 
   assert.deepEqual(await blockToSave(covered, undefined, firstHash), { number, hash: node.history.blockHash(number), firstHash });
   await assert.rejects(blockToSave({ ...covered, transactionHash: "c".repeat(64) }, undefined, firstHash), /does not list transaction 2/);
   node.history.blockReplies.set(number, () => node.history.confirmedBlock(2, { content: undefined }));
-  assert.deepEqual(await blockToSave(covered, undefined, firstHash), { number, hash: node.history.blockHash(number), firstHash },
+  await assert.rejects(blockToSave(covered, undefined, firstHash), /does not list transaction 2/,
     "a block that leaves the transaction out");
   for (const row of [{ blockNumber: number + 1 }, { hash: "c".repeat(64) }, { id: 1 }]) {
     node.history.historyReply = () => Response.json({ result: 200, response: [{ ...node.history.rows[1], ...row }] });

@@ -3,6 +3,8 @@ import { boundedJson } from "./artifactLimits.js";
 import { canonicalProgramOwner, normalizeScanState, SCAN_STATE_SCHEMA_VERSION } from "./scanState.js";
 import { deriveAnchorAddress } from "./chain.js";
 import { ensureDataNetwork } from "./dataNetwork.js";
+import { pinnedChainIdentity } from "./nodeDeployment.js";
+import { directoryRig } from "./rig.js";
 import Database from "better-sqlite3";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -750,15 +752,24 @@ export const loadStoredCatalog = (): Catalog => normalizeStoredCatalog(
 );
 /**
  * Why the stored catalog must not be shown as the current one. `rebuilding`: a chain reset was saved and no run
- * has completed since. `otherNetwork`: the last gate answer an index run saved was "another network".
+ * has completed since. `otherNetwork`: the last gate answer an index run saved was "another network", or, on the
+ * public network, the list is known to be built from another chain than the configured one. No node is asked.
  */
 export const catalogHold = (): { rebuilding: boolean; otherNetwork: boolean } => {
   const state = db.prepare("SELECT json_extract(value_json, '$.rebuilding') rebuilding FROM kv_state WHERE key = 'scan-state'")
     .get() as { rebuilding: number | null } | undefined;
   const gate = db.prepare("SELECT network FROM scan_runs WHERE network IS NOT NULL ORDER BY id DESC LIMIT 1")
     .get() as { network: ServedNetwork } | undefined;
-  return { rebuilding: state?.rebuilding === 1, otherNetwork: gate?.network === "other" };
+  return { rebuilding: state?.rebuilding === 1, otherNetwork: gate?.network === "other" || listFromOtherChain() };
 };
+function listFromOtherChain(): boolean {
+  if (directoryRig()) return false;
+  const configured = pinnedChainIdentity();
+  // The usual case, answered without parsing the whole list and scan state.
+  if (getJson<CatalogChain | null>("catalog-chain", null)?.evidenceChain === configured) return false;
+  const listChain = storedListChain();
+  return typeof listChain === "string" && listChain !== configured;
+}
 let publicCatalogCache: { storedJson: string; otherNetwork: boolean; publicJson: string } | undefined;
 /**
  * The public TP-1 projection of the stored catalog (ratings null, rates removed). Never pass it to `saveCatalog`.
