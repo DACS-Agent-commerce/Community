@@ -10,6 +10,7 @@ import { nodeOnChain, nodeServingInTurn } from "./fixtures/pinned-node.js";
 const dataDirectory = mkdtempSync(join(tmpdir(), "dacs-program-provenance-"));
 process.env.DACS_DIRECTORY_DATA = dataDirectory;
 process.env.DACS_SCAN_FINALITY_DEPTH = "0";
+process.env.DEMOS_CHAIN_IDENTITY = "b".repeat(64);
 const originalFetch = globalThis.fetch;
 const p = await import("./fixtures/program-replay.js");
 const db = new Database(join(dataDirectory, "directory.sqlite"));
@@ -27,6 +28,7 @@ test.after(() => {
   db.close();
   globalThis.fetch = originalFetch;
   delete process.env.DACS_SCAN_FINALITY_DEPTH;
+  delete process.env.DEMOS_CHAIN_IDENTITY;
   delete process.env.DACS_SCAN_MAX_TXS;
   rmSync(dataDirectory, { recursive: true, force: true });
 });

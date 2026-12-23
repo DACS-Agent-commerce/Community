@@ -155,6 +155,8 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   if (staleProgress) delete state.rigCreateProgress;
   // The newest saved block. The run goes on with it only when it is still in the served history.
   let savedBlock = state.rigCreateProgress?.block ?? state.chainBlock;
+  // The position that block was saved with, kept because the run moves state.lastSeenTxId before it saves a block.
+  const savedBlockTxId = state.rigCreateProgress?.throughTxId ?? state.lastSeenTxId;
   const verdict = savedBlock && !tipRegressed ? await checkSavedBlock(savedBlock, newest, served.firstBlockHash) : null;
   // Confirm admission before control migration, legacy sanitation or a reset can persist.
   const admissionChange = await chainChange();
@@ -288,7 +290,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       const reason = scan.scanError ? `chain scan failed before reaching its cursor: ${scan.scanError}` :
         `chain scan hit DACS_SCAN_MAX_TXS=${maxTxs} before reaching its cursor; increase the limit so the catalog cannot skip history`;
       if (scan.rigCreatesCheckedThrough === undefined) throw new Error(reason);
-      const block = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash);
+      const block = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash, savedBlockTxId);
       const partialChainChange = await chainChange();
       if (partialChainChange) throw new Error(`catalog not updated: ${partialChainChange}`);
       // Nothing is published: the next run walks history again and only skips the blocks read so far.
@@ -429,7 +431,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     // after the configured interval instead of remaining "unknown" forever.
     else state.cursorAdvancedAt ??= Date.now();
     state.lastSeenTxId = nextCursor;
-    state.chainBlock = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash);
+    state.chainBlock = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash, savedBlockTxId);
     state.rigCreatesOwed = scan.rigCreatesOwed;
     delete state.rigCreateProgress;
     // This scan's observation, not a carried prior tip or the numeric resume cursor.
