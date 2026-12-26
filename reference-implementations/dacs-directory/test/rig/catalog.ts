@@ -305,51 +305,37 @@ assert.equal(schemaRedirect.status, 308);
 assert.equal(schemaRedirect.headers.get("location"), "/schemas/listing-summary.v2.schema.json");
 assert.equal(schemaRedirect.headers.get("x-dacs-profile-hash"), stamp.hash);
 
-// Exercise all three wallet POSTs with a signed rail snapshot. Leave the
-// deployment preflight on the same loopback node as the startup checks.
-const build = createBuildListingPost(signedRailSnapshot);
-const post = (publicEndpoint: string, extra = {}) => build(new NextRequest(rig.origin + "/api/dacs/build-listing", {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({
-    claim: seller.claim, serviceId: "rig-preview", name: "Rig preview", description: "Test listing",
-    rails: ["ap2:stripe-paymentintents"], delivery: ["deliver-storage-program"],
-    pricing: { kind: "fixed", amount: "1", currency: "USD" }, publicEndpoint, ...extra,
-  }),
-}));
+// A rig Listing keeps the exact signed seller origin.
 const origin = "http://127.0.0.1:8787";
-const challenge = await post(origin);
-assert.equal(challenge.status, 200, await challenge.clone().text());
-const { identityMessage, identityPresentedAt, listingVersion } = await challenge.json();
+const withEndpoint = (publicEndpoint: string) =>
+  signed({ pinVersion: stamp.pinVersion, seller: { ...(scope.seller as object), publicEndpoint } });
+assert.ok(await verifyListing(withEndpoint(origin)));
 for (const other of [origin + "/", origin + "/path", " " + origin, "http://127.0.0.1:8788",
   "http://user@127.0.0.1:8787", "https://seller.example.org"]) {
-  const response = await post(other);
-  assert.equal(response.status, 400, other);
-  assert.match((await response.json()).error, /sellerOrigins/);
+  assert.equal(await verifyListing(withEndpoint(other)), null, other);
 }
-const rpcFetch = globalThis.fetch;
-mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
-  assert.equal(url, rig.rpc + "/");
-  const { message } = JSON.parse(String(init?.body)).params[0];
-  if (message === "searchStoragePrograms") return Response.json({ result: 200, response: [] });
-  if (message === "getAddressNonce") return Response.json({ result: 200, response: 0 });
-  return rpcFetch(url, init);
-});
-const authenticated = {
-  identityPresentedAt, listingVersion,
-  identitySignature: Buffer.from(seller.sign("", identityMessage), "base64url").toString("hex"),
-};
-const preview = await post(origin, authenticated);
-assert.equal(preview.status, 200, await preview.clone().text());
-const { listing: draft, message } = await preview.json();
-assert.equal(draft.seller.publicEndpoint, origin);
-assert.equal(draft.pinVersion, stamp.pinVersion);
-assert.equal(draft.chainIdentity, stamp.chainIdentity);
-const prepared = await post(origin, {
-  ...authenticated, listingSignature: Buffer.from(seller.sign("", message), "base64url").toString("hex"),
-});
-assert.equal(prepared.status, 200, await prepared.clone().text());
-const publication = await prepared.json();
-assert.ok(publication.tx);
-assert.equal(publication.listing.seller.publicEndpoint, origin);
-assert.ok(await verifyListing(publication.listing));
+
+// The Directory lists no rig CREATE without a network binding, which this API can't add.
+// It must refuse every step before a signature, a node read or a transaction.
+const build = createBuildListingPost(signedRailSnapshot);
+const nodeReads = mock.method(globalThis, "fetch", async () => { throw new Error("must not read the node"); });
+const signature64 = "0".repeat(128);
+for (const step of [{}, { listingVersion: 1, identityPresentedAt: Date.now(), identitySignature: signature64 },
+  { listingVersion: 1, identityPresentedAt: Date.now(), identitySignature: signature64, listingSignature: signature64 }]) {
+  const response = await build(new NextRequest(rig.origin + "/api/dacs/build-listing", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      claim: seller.claim, serviceId: "rig-preview", name: "Rig preview", description: "Test listing",
+      rails: ["ap2:stripe-paymentintents"], delivery: ["deliver-storage-program"],
+      pricing: { kind: "fixed", amount: "1", currency: "USD" }, publicEndpoint: origin, ...step,
+    }),
+  }));
+  assert.equal(response.status, 409);
+  const { networkProfile, ...reply } = await response.json();
+  assert.equal(networkProfile.hash, stamp.hash);
+  assert.deepEqual(Object.keys(reply), ["error"]);
+  assert.match(reply.error, /network binding/);
+}
+assert.equal(nodeReads.mock.callCount(), 0);
+nodeReads.mock.restore();
