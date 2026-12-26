@@ -179,9 +179,14 @@ export async function catalogNodeDeployment(signal?: AbortSignal): Promise<
   if (servedChain !== pinnedChainIdentity()) {
     return { ok: false, reason: `Demos node serves chain ${servedChain}, not the pinned chain` };
   }
-  const networkInfo = await nodeCall("getNetworkInfo", {}, signal).catch(() => null);
+  const rig = directoryRig();
+  // A rig refuses an unexpected build, so a failed read must not pass for one. Elsewhere it is only a warning.
+  const networkInfo = await nodeCall("getNetworkInfo", {}, signal).catch((error: unknown) => {
+    if (rig) throw error;
+    return null;
+  });
   const warning = nodeBuildRejection(networkInfo);
-  if (directoryRig() && warning) return { ok: false, reason: warning };
+  if (rig && warning) return { ok: false, reason: warning };
   return {
     ok: true,
     build: reportedNodeBuild(networkInfo),

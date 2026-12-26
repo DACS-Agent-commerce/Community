@@ -97,6 +97,21 @@ test("catalog refreshes admit build drift on the pinned chain and return a warni
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("on testnet an unreadable build report stays a warning", async () => {
+  const { catalogNodeDeployment } = await import("../src/catalog/listingFinality.js");
+  const originalFetch = globalThis.fetch;
+  const node = nodeReporting({}, PINNED_DEMOS_CHAIN_IDENTITY);
+  globalThis.fetch = async (input, init) => {
+    if (JSON.parse(String(init?.body)).params[0].message === "getNetworkInfo") throw new TypeError("fetch failed");
+    return node(input, init);
+  };
+  try {
+    const result = await catalogNodeDeployment();
+    assert.ok(result.ok);
+    assert.equal(result.warning, "Demos node reports no build identity");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("a status deadline also cancels the fallback chain read", async () => {
   const { catalogNodeDeployment } = await import("../src/catalog/listingFinality.js");
   const originalFetch = globalThis.fetch;

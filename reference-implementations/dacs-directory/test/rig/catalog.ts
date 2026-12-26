@@ -17,6 +17,7 @@ import { createBuildListingPost } from "../../src/catalog/buildListing.js";
 import { deriveStorageAddress } from "../../src/catalog/chain.js";
 import { listingCreateProof } from "../../src/catalog/rigListingCreate.js";
 import { verifyAnchoredListingResult, verifyListing, verifyReferencedListing, verifyStoredListing } from "../../src/catalog/listingVerification.js";
+import { servedCatalogChain } from "../../src/catalog/chainGate.js";
 import { catalogJson } from "../../src/catalog/http.js";
 import { directoryRig } from "../../src/catalog/rig.js";
 import { listingSummarySchema, openApiDocument } from "../../src/catalog/contracts.js";
@@ -256,6 +257,29 @@ const strict = (creates: Record<string, string>) => refsPassStrictPolicy(legacy,
 assert.equal(await strict({ [locator]: proof }), true);
 assert.equal(await strict({}), false);
 assert.equal(await strict({ [locator]: "0".repeat(64) + "." + "0".repeat(64) }), false);
+
+// A node that answers the chain checks but not its build report is unreadable, not on the wrong chain.
+{
+  const realFetch = globalThis.fetch;
+  const asked = (init?: RequestInit) => JSON.parse(String(init?.body)).params[0].message;
+  const refusal = async (buildReport: () => Promise<Response>) => {
+    const node = mock.method(globalThis, "fetch", (url: string, init?: RequestInit) =>
+      asked(init) === "getNetworkInfo" ? buildReport() : realFetch(url, init));
+    try { return await servedCatalogChain(); } finally { node.mock.restore(); }
+  };
+  for (const [buildReport, status, cause] of [
+    [async () => { throw new TypeError("fetch failed"); }, 503, /^NODE_TRANSPORT: fetch failed$/],
+    [async () => new Response("", { status: 502 }), 503, /^NODE_TRANSPORT: getNetworkInfo transport failed$/],
+    [async () => { throw new DOMException("The operation timed out.", "TimeoutError"); }, 503, /^NODE_TIMEOUT: /],
+    [async () => Response.json({ result: 200, response: { chainId: 0 } }), 409, /^WRONG_CHAIN: .*rig deployment$/],
+  ] as const) {
+    const served = await refusal(buildReport);
+    assert.ok(!served.ok);
+    assert.equal(served.status, status);
+    assert.match(served.cause, cause);
+  }
+  assert.ok((await servedCatalogChain()).ok);
+}
 
 const req = new NextRequest("http://127.0.0.1/api/dacs/listings");
 const discovery = await manifest(req);
