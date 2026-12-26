@@ -101,7 +101,7 @@ test('unclassified seller marker 503 keeps the listing active through backoff an
   // It remains unresolved even when not due or exhausted; use the real persisted queue.
   db.prepare("UPDATE artifacts SET status='dead-letter',next_retry_at=NULL WHERE locator=?").run(markerRef);
   assert.equal((await f.index(new Map())).listings[0]?.status,'active');
-  // Test-only requeue: production does not automatically retry exhausted/dead-letter rows.
+  // Test-only requeue: production does not automatically retry exhausted rows.
   // Move the overlap past the marker so recovery must come from the due retry queue.
   store.saveScanState({...store.loadScanState(),lastSeenTxId:10});
   db.prepare("UPDATE artifacts SET status='retry',next_retry_at=0 WHERE locator=?").run(markerRef);

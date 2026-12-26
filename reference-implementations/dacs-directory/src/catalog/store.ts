@@ -234,6 +234,15 @@ export const REJECTED_RETRY_READS_PER_PASS = 20;
 /** Ceiling on scheduled rejected retries. Overflow waits in arrival order and rotates in. */
 export const MAX_ACTIVE_REJECTED_RETRIES = 1_000;
 const REJECTED_ACTIVE = "rejection_count > 0 AND deferred_at IS NULL AND status IN ('retry','dead-letter')";
+/** Dead-lettered missing or non-public locators read again per pass: reserved whenever any are due, and never more. */
+export const UNAVAILABLE_RETRY_READS_PER_PASS = 10;
+/** The node's own answer that a program is missing or not public. It can change without a new transaction naming the locator. */
+const UNAVAILABLE_CODES: ReadonlySet<string> = new Set(["STORAGE_NOT_FOUND", "STORAGE_NOT_PUBLIC"]);
+const UNAVAILABLE_DEAD = `status='dead-letter' AND rejection_count = 0 AND error_code IN (${[...UNAVAILABLE_CODES].map((code) => `'${code}'`).join(",")})`;
+const TRANSIENT_CODES: ReadonlySet<string> = new Set(["STORAGE_RPC_UNAVAILABLE", "STORAGE_INVALID_RESPONSE"]);
+/** Wait before a dead-lettered unavailable locator is read again: one hour, doubling with each further such answer up to a day. */
+const unavailableRetryDelay = (answers: number): number =>
+  Math.min(24 * 60 * 60_000, 2 ** Math.min(Math.max(answers - 1, 0), 10) * 60 * 60_000);
 
 // Rejected content and transient read failures are counted and scheduled as separate classes.
 db.transaction(() => {
@@ -1303,18 +1312,28 @@ const activateRejected = db.prepare("UPDATE artifacts SET deferred_at=NULL, next
 
 const recordArtifactFailureTransaction = db.transaction(
   (locator: string, kind: string, code: string, message: string, maxRetries: number) => {
-    const prior = db.prepare("SELECT retry_count,rejection_count,deferred_at,kind FROM artifacts WHERE locator = ?").get(locator) as
-      { retry_count: number; rejection_count: number; deferred_at: number | null; kind: string } | undefined;
+    const prior = db.prepare(`SELECT retry_count,rejection_count,deferred_at,kind,status,error_code,error_message
+      FROM artifacts WHERE locator = ?`).get(locator) as { retry_count: number; rejection_count: number; deferred_at: number | null;
+        kind: string; status: string; error_code: string | null; error_message: string | null } | undefined;
     const rejected = code === "ARTIFACT_REJECTED";
     const rejections = (prior?.rejection_count ?? 0) + (rejected ? 1 : 0);
-    // Content that was read ends a transient streak; transient failures have their own count.
-    const attempts = rejected ? 0 : (prior?.retry_count ?? 0) + 1;
-    const failureKind = kind === "unknown" && prior?.kind && prior.kind !== "unknown" ? prior.kind : kind;
     // Once its content was rejected, a locator stays periodic until a read succeeds.
     const periodic = rejections > 0;
+    // The node's last answer was "missing" or "not public". A transient failure does not replace that answer: it
+    // gets its own bounded retries, and when they run out the locator returns to the start of the slow schedule below.
+    const wasUnavailable = !periodic && prior?.error_code != null && UNAVAILABLE_CODES.has(prior.error_code);
+    const unavailable = !periodic && UNAVAILABLE_CODES.has(code);
+    const keepsAnswer = wasUnavailable && TRANSIENT_CODES.has(code);
+    const continues = unavailable ? wasUnavailable && prior?.status === "dead-letter"
+      : !(keepsAnswer && prior?.status === "dead-letter");
+    // Content that was read ends a transient streak; transient failures have their own count.
+    const attempts = rejected ? 0 : (continues ? prior?.retry_count ?? 0 : 0) + 1;
+    const failureKind = kind === "unknown" && prior?.kind && prior.kind !== "unknown" ? prior.kind : kind;
     const dead = !periodic && attempts >= maxRetries;
+    // An exhausted transient streak is not a count of unavailable answers, so the slow schedule restarts from none.
+    const storedAttempts = keepsAnswer && dead ? 0 : attempts;
     const now = Date.now();
-    let next: number | null = dead ? null : now + Math.min(60 * 60_000, 2 ** Math.min(rejected ? rejections : attempts, 10) * 5_000);
+    let next: number | null = dead ? (unavailable || keepsAnswer ? now + unavailableRetryDelay(storedAttempts) : null) : now + Math.min(60 * 60_000, 2 ** Math.min(rejected ? rejections : attempts, 10) * 5_000);
     let deferredAt = periodic ? prior?.deferred_at ?? null : null;
     if (rejected) {
       const wasActive = (prior?.rejection_count ?? 0) > 0 && prior?.deferred_at == null;
@@ -1329,8 +1348,8 @@ const recordArtifactFailureTransaction = db.transaction(
       }
     }
     if (deferredAt !== null) next = null;
-    const storedCode = code.slice(0, 100);
-    const storedMessage = message.slice(0, 1000);
+    const storedCode = (keepsAnswer ? prior?.error_code ?? code : code).slice(0, 100);
+    const storedMessage = (keepsAnswer ? prior?.error_message ?? message : message).slice(0, 1000);
     db.prepare(`INSERT INTO artifact_failure_history(locator,first_seen_at,last_seen_at,observations)
       VALUES (?,?,?,1) ON CONFLICT(locator) DO UPDATE SET
       last_seen_at=excluded.last_seen_at,observations=artifact_failure_history.observations+1`)
@@ -1354,7 +1373,7 @@ const recordArtifactFailureTransaction = db.transaction(
       rejection_count,deferred_at) VALUES (?,?,?,? ,?,?,?,?,?,?,?) ON CONFLICT(locator) DO UPDATE SET status=excluded.status,
       error_code=excluded.error_code,error_message=excluded.error_message,retry_count=excluded.retry_count,
       next_retry_at=excluded.next_retry_at,rejection_count=excluded.rejection_count,deferred_at=excluded.deferred_at`)
-      .run(locator, failureKind, "unknown", now, dead ? "dead-letter" : "retry", storedCode, storedMessage, attempts, next,
+      .run(locator, failureKind, "unknown", now, dead ? "dead-letter" : "retry", storedCode, storedMessage, storedAttempts, next,
         rejections, deferredAt);
     if (dead) {
       db.prepare(`INSERT INTO dead_letters(locator,kind,error_code,error_message,attempts,first_seen_at,last_seen_at)
@@ -1532,7 +1551,8 @@ export const pruneListingRejections = db.transaction((
 /**
  * Due retry locators for one pass, at most RETRY_READS_PER_PASS. Up to
  * REJECTED_RETRY_READS_PER_PASS of them are reserved for due rejected
- * locators; transient failures fill the rest and are returned first. Free
+ * locators and up to UNAVAILABLE_RETRY_READS_PER_PASS for due dead letters whose
+ * program was missing or not public; transient failures fill the rest and are returned first. Free
  * scheduled slots are first given to rejected locators waiting beyond the
  * ceiling, oldest first.
  */
@@ -1547,7 +1567,10 @@ export const loadRetryableArtifacts = db.transaction((now: number = Date.now()):
     AND COALESCE(next_retry_at,0) <= ? ORDER BY COALESCE(next_retry_at,0),locator LIMIT ?`)
     .all(now, limit) as Array<{ locator: string }>).map((row) => row.locator);
   const rejected = due(REJECTED_ACTIVE, REJECTED_RETRY_READS_PER_PASS);
-  return [...due("status='retry' AND rejection_count = 0", RETRY_READS_PER_PASS - rejected.length), ...rejected];
+  // Rows dead-lettered before these reads were scheduled have no due time, so they are due at once.
+  const unavailable = due(UNAVAILABLE_DEAD, UNAVAILABLE_RETRY_READS_PER_PASS);
+  return [...due("status='retry' AND rejection_count = 0", RETRY_READS_PER_PASS - rejected.length - unavailable.length),
+    ...rejected, ...unavailable];
 });
 export const artifactAnchorTime = (locator: string): number | undefined =>
   (db.prepare("SELECT anchor_time FROM artifacts WHERE locator = ?").get(locator) as { anchor_time: number | null } | undefined)?.anchor_time ?? undefined;
@@ -1593,7 +1616,8 @@ export interface PublicDeadLetterDiagnostic {
   attempts: number;
   firstSeenAt: number;
   lastSeenAt: number;
-  retryState: "exhausted";
+  /** `periodic`: still read again on a slow schedule. `exhausted`: no further read is scheduled. */
+  retryState: "exhausted" | "periodic";
 }
 
 export interface PublicListingRejectionDiagnostic {
@@ -1719,7 +1743,7 @@ const readIndexerDiagnostics = db.transaction((options: IndexerDiagnosticsOption
       attempts: row.attempts,
       firstSeenAt: row.first_seen_at,
       lastSeenAt: row.last_seen_at,
-      retryState: "exhausted",
+      retryState: UNAVAILABLE_CODES.has(row.error_code) ? "periodic" : "exhausted",
     };
   });
   const listingRejectionTotal = (db.prepare("SELECT COUNT(*) count FROM listing_rejections")

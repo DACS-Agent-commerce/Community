@@ -318,7 +318,7 @@ seller's well-known files answer 409 with the same two fields and `no-store`. Th
 leaves sellers and Listings out. The stored values do not change: the next complete pass on
 the configured network shows them again.
 
-`GET /api/dacs/status` also exposes a bounded, public-safe view of active exhausted
+`GET /api/dacs/status` also exposes a bounded, public-safe view of active dead-lettered
 storage reads. Pass `locator=stor-...` to diagnose one exact reference and
 `deadLetterLimit=1..100` to bound the recent list. An `unclassified-storage` result
 means the scanner could not read enough data to establish that the locator contains a
@@ -328,8 +328,13 @@ payloads, internal URLs and stack traces are never returned.
 Storage-read diagnostics distinguish `STORAGE_NOT_FOUND`, `STORAGE_NOT_PUBLIC`,
 `STORAGE_RPC_UNAVAILABLE`, `STORAGE_INVALID_RESPONSE`, `STORAGE_WITHDRAWAL_MARKER_ABSENT`,
 and `ARTIFACT_REJECTED`. Missing and non-public
-locators are terminal until a later chain replay observes them again; transient node
-and response failures retain bounded retries. `STORAGE_WITHDRAWAL_MARKER_ABSENT` means a
+locators are dead-lettered on the first such answer and then read again on a slow
+schedule: after one hour, doubling to at most one day, with at most 10 of these reads
+per pass, oldest due first. A new transaction that names the locator also causes a
+read. Their `retryState` is `periodic`; every other dead letter is `exhausted`.
+Transient node and response failures retain bounded retries; on a missing or non-public
+locator they keep the node's last answer, and the slow schedule starts again at one hour
+after them. `STORAGE_WITHDRAWAL_MARKER_ABSENT` means a
 successful read lacked a marker carried by its confirmed CREATE. Its artifact retry
 limit is 1: a fresh failure is immediately dead-lettered. The separate withdrawal
 candidate queue retains its holds and retries. If an admitted candidate is visited
@@ -685,8 +690,9 @@ and must not be divided into a completion rate.
   1 MiB (`STORAGE_PROGRAM_MAX_SIZE_BYTES`). The scanner labels HTTP 404 as
   `STORAGE_NOT_FOUND` only for a structured `errorCode: "NOT_FOUND"`
   answer. Bare, proxy and wrong-route 404 responses remain retryable
-  `STORAGE_RPC_UNAVAILABLE`; structured 403 `PERMISSION_DENIED` is terminal for
-  scanner replay. These diagnostics are not authoritative BB-8 absence.
+  `STORAGE_RPC_UNAVAILABLE`; structured 403 `PERMISSION_DENIED` is
+  `STORAGE_NOT_PUBLIC`. Both structured answers dead-letter the locator, which is then
+  read again on a slow schedule. These diagnostics are not authoritative BB-8 absence.
   `test/scan-addresses.test.ts` checks the structured-node/proxy distinction and
   retry behavior; `test/chain-storage.test.ts` checks classified storage reads.
   This source pin does not
