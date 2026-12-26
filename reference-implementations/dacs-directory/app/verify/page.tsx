@@ -8,6 +8,7 @@
 import { useState } from "react";
 import VerifyDeal from "@/src/components/VerifyDeal";
 import { ObservedOutcomeBadge } from "@/src/components/Badge";
+import { buyerBundleRef, fetchArtifact, registeredBundleRefs } from "@/src/components/verify-deal-requests";
 
 type Loaded = { ref: string; buyer: string; jobId?: string; outcome?: string };
 
@@ -25,13 +26,12 @@ export default function VerifyPage() {
       let address = ref.trim();
       // Deal ids are what the ledgers show — resolve them to the bundle.
       if (!address.startsWith("stor-")) {
-        const o = await fetch(`/api/dacs/deal-owners?jobId=${encodeURIComponent(address)}`).then((r) => r.json());
-        if (o?.buyerBundleRef) address = o.buyerBundleRef;
-        else throw new Error(o?.listMessage ?? "that's not a storage address, and no deal in the catalog has that id");
+        const bundle = await buyerBundleRef(address);
+        if (!bundle) throw new Error("that's not a storage address, and no deal in the catalog has that id");
+        address = bundle;
       }
-      const res = await fetch(`/api/dacs/artifact?ref=${encodeURIComponent(address)}`);
-      const { value, listMessage } = (await res.json()) as { value: Record<string, unknown> | null; listMessage?: string };
-      if (!value) throw new Error(listMessage ?? "nothing anchored at that address");
+      const value = await fetchArtifact(`ref=${encodeURIComponent(address)}`);
+      if (!value) throw new Error("nothing anchored at that address");
       const jobId = value["jobId"] as string | undefined;
       const outcome = value["outcome"] as string | undefined;
 
@@ -41,8 +41,8 @@ export default function VerifyPage() {
 
       // 2. seller-anchored copy → the catalog knows the deal's owners.
       if (!buyer && jobId) {
-        const o = await fetch(`/api/dacs/deal-owners?jobId=${encodeURIComponent(jobId)}&bundleRef=${encodeURIComponent(address)}`).then((r) => r.json());
-        buyer = o?.owners?.buyer ?? null;
+        const registered = await registeredBundleRefs(jobId, address);
+        buyer = (registered?.owners as { buyer?: string } | null | undefined)?.buyer ?? null;
       }
       // 3. manual override as last resort.
       if (!buyer && manualBuyer.trim()) buyer = manualBuyer.trim();
