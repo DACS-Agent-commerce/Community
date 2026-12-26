@@ -30,7 +30,7 @@ mock.module("../../src/catalog/rigSdk.mjs", {
 mock.method(Date, "now", () => data.seller.identity.presentedAt + 60_000);
 process.env.DACS_SCAN_FINALITY_DEPTH = "0";
 const { scanChain, MAX_RIG_CREATE_BLOCK_READS } = await import("../../src/catalog/scan.js");
-const { loadScanState, saveScanState, saveCatalog } = await import("../../src/catalog/store.js");
+const { loadCatalog, loadScanState, saveScanState, saveCatalog } = await import("../../src/catalog/store.js");
 const { indexRegistration } = await import("../../src/catalog/indexer.js");
 const { verifyIndexedListing, listingEvidence } = await import("../../src/catalog/indexedListing.js");
 const { buildCurrentEvidenceGraph } = await import("../../src/catalog/evidenceGraph.js");
@@ -197,7 +197,7 @@ for (const change of [
 const { NextRequest } = await import("next/server");
 const { GET } = await import("../../app/api/dacs/artifact/route.js");
 const { verifyDealEvidence } = await import("../../src/components/verify-deal-evidence.js");
-const { fetchDealListing } = await import("../../src/components/verify-deal-requests.js");
+const { fetchDealListing, VERIFY_DEAL_TIMEOUT_MESSAGE } = await import("../../src/components/verify-deal-requests.js");
 saveCatalog({ catalogVersion: "1", generatedAt: Date.now(), sellers: [result] });
 const request = (params: string) => GET(new NextRequest(`http://127.0.0.1:8788/api/dacs/artifact?${params}`));
 const tuple = new URLSearchParams({ listing: "1", seller, listingId: summary.listingId,
@@ -233,7 +233,46 @@ try {
     { networkProfile: { ...reply.networkProfile, pinVersion: "rig/other" } },
   ]) {
     browserReply = { ...reply, ...change };
-    await assert.rejects(verifyDealEvidence(bundleRef, dids[0]), /listing reference failed/);
+    await assert.rejects(verifyDealEvidence(bundleRef, dids[0]), { message: "listing reference failed" });
+  }
+
+  // Each refusal comes from the real route, and the verification names it.
+  let nodeAnswer = () => Response.json(native);
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url === rpc + "/storage-program/" + address) return nodeAnswer();
+    const params = new URL(url, "http://127.0.0.1:8788").searchParams;
+    return params.get("ref") === bundleRef ? Response.json({ value: bundle }) : request(params.toString());
+  };
+  const catalog = loadCatalog();
+  assert.ok((await verifyDealEvidence(bundleRef, dids[0])).verification.ok);
+  for (const [reason, refuse] of [
+    ["unknown Listing tuple", () => saveCatalog({ ...catalog, sellers: [] })],
+    ["Listing anchor failed verification", () => saveScanState({ ...loadScanState(), rigListingCreates: {} })],
+    ["the node could not be read; the artifact is indeterminate", () => { nodeAnswer = () => new Response("", { status: 502 }); }],
+    ["the node has no record at the Listing's address", () => {
+      nodeAnswer = () => Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
+    }],
+    ["the record at the Listing's address is not a Listing", () => { nodeAnswer = () => Response.json({ ...native, data: null }); }],
+  ] as const) {
+    refuse();
+    await assert.rejects(verifyDealEvidence(bundleRef, dids[0]), { message: `listing reference failed: ${reason}` });
+    assert.equal(await fetchDealListing({ ref: address }) === null, reason !== "unknown Listing tuple",
+      "a Listing asked for by address keeps its plain refusal");
+    saveCatalog(catalog);
+    saveScanState({ ...loadScanState(), rigListingCreates: scan.rigListingCreates });
+    nodeAnswer = () => Response.json(native);
+  }
+  await assert.rejects(fetchDealListing({ seller: "", listingId: "x", version: "1", contentHash: "x" }),
+    { message: "missing Listing tuple" });
+
+  // A request that never gets an answer is named too, and so is a list from another network.
+  for (const [reason, answer] of [
+    [VERIFY_DEAL_TIMEOUT_MESSAGE, async () => { throw new DOMException("The operation timed out.", "TimeoutError"); }],
+    ["The network has changed.", async () => Response.json({ listMessage: "The network has changed." }, { status: 409 })],
+  ] as const) {
+    globalThis.fetch = async input => String(input).endsWith(bundleRef) ? Response.json({ value: bundle }) : answer();
+    await assert.rejects(verifyDealEvidence(bundleRef, dids[0]), { message: `listing reference failed: ${reason}` });
   }
 } finally {
   Reflect.deleteProperty(globalThis, "window");
@@ -338,7 +377,7 @@ for (const badBlock of [
 // An unreadable block records no proof, refuses admission, and does not advance
 // the cursor past the CREATE, so a later scan and reindex admit it once readable.
 const { reindexAll } = await import("../../src/catalog/reindexCore.js");
-const { loadCatalog, saveRegistrations } = await import("../../src/catalog/store.js");
+const { saveRegistrations } = await import("../../src/catalog/store.js");
 const createAt4 = { ...tx, id: 4, content: JSON.stringify(envelope) };
 historyResponse = () => [transferRow(6), transferRow(5), createAt4, transferRow(3), transferRow(2), transferRow(1)];
 process.env.DACS_SCAN_FINALITY_DEPTH = "2";
