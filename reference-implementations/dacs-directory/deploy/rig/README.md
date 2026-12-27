@@ -33,6 +33,8 @@ Setup retains the reviewed Directory reader and its compatibility patch. On a fr
 
 By default the RPC is the signed deployment endpoint. To use another approved node, set `DEMOS_RPC` to an exact origin from `rpcOrigins` before the build. If set, `NEXT_PUBLIC_DEMOS_RPC` must match. Only loopback and RFC 1918 address literals are allowed, including for the listener. HTTP is permitted for private RPC. The SDK rejects TP-1 and other refused identities and production chain names. It currently lists no production genesis hashes. An operator must independently establish that this is the private rig.
 
+Sellers may use a private `http` address in the rig, but the Directory's pages link `https` addresses only (`directoryEvidenceState` in [`directory-evidence-state.ts`](../../src/components/directory-evidence-state.ts)). A Listing with an `http` address therefore shows "Endpoint declaration not shown" and has no "Begin with agent" link on its service page, even while its seller is reachable. This is expected, not a fault.
+
 ## Start and index
 
 Keep the same environment in both shells. Run the server in the first shell.
