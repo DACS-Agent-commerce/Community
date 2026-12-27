@@ -67,6 +67,7 @@ import {
 const LISTING_SEPARATOR = "dacs-listing:v1:";
 const BUNDLE_SEPARATOR = "dacs-bundle-presentation:v1:";
 const PUBLISHABLE_DELIVERY = new Set(["deliver-attested-payload", "deliver-storage-program", "deliver-entitlement"]);
+const RIG_UNSUPPORTED = "This API can't prepare a Listing on a rig (private test network) yet: its transaction would lack the network binding the Directory requires, so the Listing would never be shown. Publish it with the rig SDK's seller runtime.";
 const NONCE_READ_TIMEOUT_MS = 15_000;
 const ATTESTED_PAYLOAD_UNSUPPORTED = "This browser publisher cannot prove the seller runtime's exact attested-payload production capability. Publish this delivery type through the current SDK seller runtime.";
 
@@ -136,6 +137,9 @@ export function createBuildListingPost(
 return async function POST(req: NextRequest) {
   const blocked = rateLimit(req, "build-listing", 10, 10 * 60_000);
   if (blocked) return blocked;
+  // Without a network binding in its CREATE the Listing would never be listed,
+  // so refuse before the seller signs or pays for anything.
+  if (directoryRig()) return directoryJson({ error: RIG_UNSUPPORTED }, { status: 409 });
   const input = await readRequestJson(req);
   if (!input.ok) return input.response;
   const body = input.value as {
@@ -216,15 +220,10 @@ return async function POST(req: NextRequest) {
     return directoryJson({ error: "tags must contain at most 16 values of 32 characters" }, { status: 400 });
   }
   const tags = (body.tags ?? []).map((t) => t.trim()).filter(Boolean);
-  const rig = directoryRig();
-  // Preserve the exact signed origin in rig mode, including the absence of a trailing slash.
-  const endpoint = rig ? body.publicEndpoint : (body.publicEndpoint || undefined)?.trim();
+  const endpoint = (body.publicEndpoint || undefined)?.trim();
   const publicEndpoint = listingSellerEndpoint(endpoint);
   if (endpoint !== undefined && !publicEndpoint) {
-    const error = rig
-      ? "public endpoint must exactly match a signed sellerOrigins entry"
-      : "public endpoint must be a safe HTTPS URL of at most 2048 characters";
-    return directoryJson({ error }, { status: 400 });
+    return directoryJson({ error: "public endpoint must be a safe HTTPS URL of at most 2048 characters" }, { status: 400 });
   }
   const pricingKind = body.pricing?.kind ?? "fixed";
   if (!PUBLISHABLE_PRICING_KINDS.includes(pricingKind)) {
@@ -383,7 +382,6 @@ return async function POST(req: NextRequest) {
   ];
   const listing = {
     dacsVersion: "1",
-    ...(rig && { pinVersion: rig.stamp.pinVersion, chainIdentity: rig.stamp.chainIdentity }),
     listingId: serviceId,
     listingVersion,
     requiredCapabilities: ["SR-2"],
