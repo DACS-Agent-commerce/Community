@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -45,7 +45,15 @@ for (const [name, file, timeout] of [
     PORT: "8788", NEXT_PUBLIC_DIRECTORY_URL: "http://127.0.0.1:8788",
   };
   for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
-  await child(env, ["--experimental-test-module-mocks", "--import", "tsx", "test/rig/" + file], timeout);
+  const args = ["--experimental-test-module-mocks", "--import", "tsx", "test/rig/" + file];
+  if (file !== "data-network.ts") return child(env, args, timeout);
+
+  // An inherited path must neither select helper mode nor receive the fixture stamp.
+  const unrelated = await mkdtemp(join(tmpdir(), "rig-unrelated-"));
+  t.after(() => rm(unrelated, { recursive: true, force: true }));
+  const { stdout } = await child({ ...env, CLAIM_DIR: unrelated }, args, timeout);
+  assert.deepEqual(await readdir(unrelated), []);
+  assert.match(stdout, /a second process that starts before the stamp is linked/);
 });
 
 test(`signed rig startup, catalog and drift refusals on the ${installed ? "SDK" : "fixture"} loopback node`, async t => {

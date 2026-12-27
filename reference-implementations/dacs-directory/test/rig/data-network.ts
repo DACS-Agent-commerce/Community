@@ -23,8 +23,8 @@ function freshDir(t: TestContext): string {
 
 /** Run this file again as a second process that only claims `dir`. */
 function secondProcess(dir: string) {
-  const { status, stderr } = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url)], {
-    encoding: "utf8", timeout: 20_000, env: { ...process.env, CLAIM_DIR: dir },
+  const { status, stderr } = spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), "--claim", dir], {
+    encoding: "utf8", timeout: 20_000,
   });
   assert.equal(status, 0, stderr);
 }
@@ -38,8 +38,8 @@ function once(t: TestContext, name: "linkSync" | "writeFileSync", before: (...ar
   t.after(restore);
 }
 
-if (process.env.CLAIM_DIR) {
-  ensureDataNetwork(process.env.CLAIM_DIR);
+if (process.argv[2] === "--claim") {
+  ensureDataNetwork(process.argv[3]);
 } else {
   test("a second process that starts before the stamp is linked agrees on the same stamp", t => {
     const dir = freshDir(t);
