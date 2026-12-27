@@ -9,7 +9,7 @@ Install the browser once:
 npx playwright install chromium
 ```
 
-- `npm run test:e2e` runs the deterministic landing-page, discovery, navigation, and
+- `npm run test:e2e` runs the deterministic landing-page, discovery, navigation, Verify-page, and
   registration regressions used in CI.
 - `npm run test:e2e:ui` opens Playwright's interactive runner for local debugging.
 
