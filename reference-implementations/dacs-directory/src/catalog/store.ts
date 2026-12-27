@@ -1312,9 +1312,9 @@ const activateRejected = db.prepare("UPDATE artifacts SET deferred_at=NULL, next
 
 const recordArtifactFailureTransaction = db.transaction(
   (locator: string, kind: string, code: string, message: string, maxRetries: number) => {
-    const prior = db.prepare(`SELECT retry_count,rejection_count,deferred_at,kind,status,error_code,error_message
+    const prior = db.prepare(`SELECT retry_count,next_retry_at,rejection_count,deferred_at,kind,status,error_code,error_message
       FROM artifacts WHERE locator = ?`).get(locator) as { retry_count: number; rejection_count: number; deferred_at: number | null;
-        kind: string; status: string; error_code: string | null; error_message: string | null } | undefined;
+        next_retry_at: number | null; kind: string; status: string; error_code: string | null; error_message: string | null } | undefined;
     const rejected = code === "ARTIFACT_REJECTED";
     const rejections = (prior?.rejection_count ?? 0) + (rejected ? 1 : 0);
     // Once its content was rejected, a locator stays periodic until a read succeeds.
@@ -1327,7 +1327,9 @@ const recordArtifactFailureTransaction = db.transaction(
     const continues = unavailable ? wasUnavailable && prior?.status === "dead-letter"
       : !(keepsAnswer && prior?.status === "dead-letter");
     // Content that was read ends a transient streak; transient failures have their own count.
-    const attempts = rejected ? 0 : (continues ? prior?.retry_count ?? 0 : 0) + 1;
+    // Before unavailable reads had deadlines, the counter included outages. Only the last answer is known.
+    const priorAttempts = unavailable && prior?.next_retry_at === null ? 1 : prior?.retry_count ?? 0;
+    const attempts = rejected ? 0 : (continues ? priorAttempts : 0) + 1;
     const failureKind = kind === "unknown" && prior?.kind && prior.kind !== "unknown" ? prior.kind : kind;
     const dead = !periodic && attempts >= maxRetries;
     // An exhausted transient streak is not a count of unavailable answers, so the slow schedule restarts from none.
