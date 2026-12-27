@@ -11,7 +11,7 @@ import { storageResponseJson } from "@/src/catalog/artifactLimits";
 import { catalogScanProgress } from "@/src/catalog/freshness";
 import { listStatus, scanLimitReason } from "@/src/catalog/listState";
 import { NextRequest } from "next/server";
-import { indexerDiagnostics, loadCatalog, loadScanState } from "@/src/catalog/store";
+import { indexerDiagnostics, loadCatalog, loadScanState, readCatalogSnapshot } from "@/src/catalog/store";
 import {
   cursorProgressDiagnostics,
   parseStatusDiagnosticsQuery,
@@ -28,9 +28,6 @@ export async function GET(req: NextRequest) {
   if (!diagnosticsQuery.ok) {
     return directoryJson({ error: diagnosticsQuery.error }, { status: 400 });
   }
-  const catalog = loadCatalog();
-  const scan = loadScanState();
-
   const rule = finalityRule();
   let chainLatestTx: number | null = null;
   try {
@@ -56,6 +53,15 @@ export async function GET(req: NextRequest) {
     /* node unreachable — report lag as unknown */
   }
 
+  // A run can finish or reset the catalog while the tip request is in flight.
+  const { catalog, scan, status, lastRunReason, indexer } = readCatalogSnapshot(() => ({
+    catalog: loadCatalog(), scan: loadScanState(), status: listStatus(chainLatestTx),
+    lastRunReason: scanLimitReason(),
+    indexer: indexerDiagnostics({
+      deadLetterLimit: diagnosticsQuery.deadLetterLimit,
+      deadLetterLocator: diagnosticsQuery.deadLetterLocator,
+    }),
+  }));
   const resetThreshold = chainResetThreshold();
   const aheadBy = chainLatestTx !== null ? cursorAheadBy(scan, chainLatestTx) : null;
   const unchangedMs = chainLatestTx !== null ? tipUnchangedMs(scan.tipObservation, chainLatestTx) : 0;
@@ -66,8 +72,8 @@ export async function GET(req: NextRequest) {
     : undefined;
   const cursorProgress = cursorProgressDiagnostics(scan, settled, Date.now(), undefined, finalAfter);
   return directoryJson({
-    ...listStatus(chainLatestTx),
-    lastRunReason: scanLimitReason(),
+    ...status,
+    lastRunReason,
     generatedAt: catalog.generatedAt,
     scanProgress: catalogScanProgress(catalog),
     legacyVetUnsupportedDeals: catalog.sellers.reduce((count, seller) => count + (seller.deals ?? []).filter(
@@ -84,9 +90,6 @@ export async function GET(req: NextRequest) {
     ...cursorProgress,
     // Rig only: CREATE checks saved by runs that stopped before the tip. They published nothing.
     ...(scan.rigCreateProgress?.creates && { catchingUp: { checkedThroughTx: scan.rigCreateProgress.throughTxId } }),
-    indexer: indexerDiagnostics({
-      deadLetterLimit: diagnosticsQuery.deadLetterLimit,
-      deadLetterLocator: diagnosticsQuery.deadLetterLocator,
-    }),
+    indexer,
   });
 }

@@ -109,8 +109,9 @@ for (const count of [8, 40, 80]) test(`registration ingest groups each affected 
     syncBuiltinESMExports();
   }
   t.diagnostic(`existing/incoming hash counts for ${count} incoming/job: ${hashCounts.join(", ")}`);
-  // An affected existing binding is hashed by verification, persisted-set sanitation, and ONE
-  // registration merge. An untouched job only incurs the first two. An incoming binding is hashed
-  // by admission verification and ONE merge, so neither existing nor incoming records are re-grouped.
-  assert.deepEqual(hashCounts, [3, 3, 2, 2, 2], "grouping passes scale with affected jobs, not incoming binding count");
+  // An affected existing binding is hashed by verification, persisted-set sanitation, ONE
+  // registration merge, and the check of a changed job on save. An untouched job only incurs the
+  // first two: its saved rows did not change. An incoming binding is hashed by admission
+  // verification, ONE merge, and the check on save, so neither existing nor incoming records are re-grouped.
+  assert.deepEqual(hashCounts, [4, 4, 2, 3, 3], "grouping passes scale with affected jobs, not incoming binding count");
 });

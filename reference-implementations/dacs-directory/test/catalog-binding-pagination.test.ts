@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { NextRequest } from "next/server";
 import { contentHash } from "../src/catalog/canonical.js";
 import { ed25519Sign, privateKeyFromSeed, publicKeyFromSeed, rawPublicKey } from "@kynesyslabs/dacs/crypto";
@@ -100,6 +101,30 @@ function persistBindings(job: string, bindings: BundleBinding[]) {
 const hashOrder = (bindings: BundleBinding[]) => bindings.map(contentHash).sort();
 const servedHashes = (body: { bindings: BundleBinding[] }) => body.bindings.map(contentHash);
 const PAGE_JOB = "catalog-keyset";
+
+test("plain and paged reads check saved bindings again when the stored bytes change", async () => {
+  const first = binding(1);
+  const second = binding(2, 1);
+  const bad = { ...first, nativeAddress: native(3) };
+  const other = binding(4, 0, "another-job");
+  persistBindings(jobId, [first, bad, other]);
+  const plain = await (await get()).json();
+  // Simulate a different process replacing the saved set, bypassing this process's writer.
+  const db = new Database(join(dataDirectory, "directory.sqlite"));
+  const replace = (rows: BundleBinding[]) => db.prepare("UPDATE kv_state SET value_json = ? WHERE key = 'scan-state'")
+    .run(JSON.stringify({ ...store.loadScanState(), bundleBindings: { [jobId]: rows } }));
+  try {
+    replace([bad, second, other]);
+    const page = await (await get("limit=1")).json();
+    const fresh = await (await get()).json();
+    replace([first, second]);
+    const restored = await (await get("limit=2")).json();
+    assert.deepEqual(plain.bindings, [first]);
+    assert.deepEqual(page, { bindings: [second], total: 1 });
+    assert.deepEqual(fresh.bindings, [second]);
+    assert.deepEqual(servedHashes(restored), hashOrder([first, second]));
+  } finally { db.close(); }
+});
 
 test("a default request returns every binding in the plain response", async () => {
   const all = [...Array.from({ length: 60 }, (_, n) => binding(n + 1, 0, PAGE_JOB)), binding(200, 1, PAGE_JOB)];

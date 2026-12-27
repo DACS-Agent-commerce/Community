@@ -44,6 +44,19 @@ test("a complete run that reached the newest transaction is in sync, and only th
   assert.deepEqual(await shown(), { state: "behind", page: "3 txs behind chain", green: false });
 });
 
+test("a reset during the tip request is reflected in the whole status reply", async (t) => {
+  await indexedAt(t);
+  node.history.historyReply = () => {
+    store.resetCatalogChain("e".repeat(64), true, 7);
+    return Response.json({ result: 200, response: [{ id: 7 }] });
+  };
+  const body = await statusBody();
+  assert.equal(body.listState, "network-reset");
+  assert.equal(body.generatedAt, 0);
+  assert.equal(body.syncedToTx, 0);
+  assert.equal(body.txsBehind, 7);
+});
+
 test("a newest transaction that cannot be read is not in sync", async (t) => {
   await indexedAt(t);
   node.history.historyReply = unreadable;

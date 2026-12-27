@@ -50,15 +50,19 @@ export async function GET(req: NextRequest) {
   // The public catalog intentionally strips held versions. Read stored evidence here,
   // but publish only the existing discovery summaries, never the held records.
   const listings = seller.listings.filter(discoveryListing);
-  const visibleAnchors = new Set(listings.map((l) => l.anchor.locator));
+  const checked = new Set(listings.map((l) => l.anchor.locator));
+  const published = new Map<string, number>();
   const anchors = [
-    ...listings.map((l) => ({ locator: l.anchor.locator, listingId: l.listingId, listing: l })),
-    ...[...new Map((seller.heldListingVersions ?? [])
-      .filter((held) => !visibleAnchors.has(held.locator))
-      .map((held) => [held.locator, held])).values()]
-      .map((held) => ({ locator: held.locator, listingId: held.listingId, listing: undefined })),
+    ...listings.map((l) => ({ locator: l.anchor.locator, listingId: l.listingId, version: l.version, listing: l })),
+    ...(seller.heldListingVersions ?? []).map((held) => ({ ...held, listing: undefined })),
   ];
   for (const candidate of anchors) {
+    if (!candidate.listing) {
+      // Only a higher version actually included below supersedes this hold. Check that
+      // before deduplicating locators: a shared anchor can also hold a newer version.
+      if ((published.get(candidate.listingId) ?? 0) > candidate.version || checked.has(candidate.locator)) continue;
+      checked.add(candidate.locator);
+    }
     if (req.signal.aborted || Date.now() >= deadline) {
       return directoryJson(
         { error: "listing index incomplete: the request was aborted or the 30 s total deadline was reached" },
@@ -98,6 +102,15 @@ export async function GET(req: NextRequest) {
     let listingContentHash: string;
     // Stored programs are mutable; one with no canonical form must not fail the whole index.
     try { listingContentHash = storedListingHash(raw, l.contentHash); } catch { continue; }
+    if (l.contentHash && listingContentHash !== l.contentHash) {
+      return directoryJson(
+        { error: `listing anchor changed for ${l.listingId}: the index would be incomplete` },
+        { status: 503 },
+      );
+    }
+    if (listingContentHash === l.contentHash) {
+      published.set(l.listingId, Math.max(l.version, published.get(l.listingId) ?? 0));
+    }
     entries.push({
       listingId: l.listingId,
       version: l.version,

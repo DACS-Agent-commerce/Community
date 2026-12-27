@@ -18,7 +18,7 @@ export type ResolvePrimaryClaimKey = (
 ) => Promise<ResolvedPrimaryClaimKey | null>;
 
 /** The only intrinsic resolver this Demos-focused directory enables today. */
-export const resolveDemosPrimaryClaimKey: ResolvePrimaryClaimKey = async (claim, algorithm) => {
+export function demosPrimaryClaimKey(claim: string, algorithm: string): ResolvedPrimaryClaimKey | null {
   if (algorithm !== "ed25519") return null;
   const canonicalClaim = canonicalDemosAgentClaim(claim);
   if (!canonicalClaim) return null;
@@ -27,7 +27,10 @@ export const resolveDemosPrimaryClaimKey: ResolvePrimaryClaimKey = async (claim,
     algorithm,
     publicKey: Uint8Array.from(Buffer.from(canonicalClaim.slice(-64), "hex")),
   };
-};
+}
+
+export const resolveDemosPrimaryClaimKey: ResolvePrimaryClaimKey = async (claim, algorithm) =>
+  demosPrimaryClaimKey(claim, algorithm);
 
 /** Validate even an injected resolver's result before it reaches crypto. */
 export async function resolvePrimaryClaimKey(

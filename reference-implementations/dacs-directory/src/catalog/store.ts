@@ -1,5 +1,6 @@
 /** Transactional index repository backed by SQLite, with one-time JSON migration. */
 import { boundedJson } from "./artifactLimits.js";
+import { verifyDemosBundleBinding } from "./bundleBinding.js";
 import { canonicalProgramOwner, normalizeScanState, SCAN_STATE_SCHEMA_VERSION } from "./scanState.js";
 import { deriveAnchorAddress } from "./chain.js";
 import { ensureDataNetwork } from "./dataNetwork.js";
@@ -10,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import type { ArchivedListingVersion, Catalog, CatalogChain, ListingSummary, Registration, RevocationBinding, ScanState } from "./types.js";
+import type { ArchivedListingVersion, BundleBinding, Catalog, CatalogChain, ListingSummary, Registration, RevocationBinding, ScanState } from "./types.js";
 import { bindsListingTuple, normalizeSubmittedDomain, revocationBindingKey, type WithdrawalProvenance } from "./wellknown.js";
 import { sellerIdentity } from "./discovery.js";
 import { deriveSellerReputation } from "./reputation.js";
@@ -833,7 +834,7 @@ export type ArchivedListingLookup =
  * Distinct signed Listings at one address are ambiguous; the same bytes at two anchors are not.
  */
 export function lookupArchivedListingVersion(query: {
-  listingId: string; version: string; seller?: string;
+  listingId: string; version: string; seller?: string; contentHash?: string;
 }): ArchivedListingLookup | null {
   const chain = loadCatalogChain();
   if (!chain) return null;
@@ -850,6 +851,7 @@ export function lookupArchivedListingVersion(query: {
     const listing = entry.listing;
     if (entry.evidenceChain === chain.evidenceChain && listing.listingId === query.listingId &&
         String(listing.version) === query.version &&
+        (query.contentHash === undefined || listing.contentHash === query.contentHash) &&
         (!query.seller || sellerIdentity(listing.seller.primaryClaim) === sellerIdentity(query.seller))) {
       matches.push(listing);
     }
@@ -861,7 +863,7 @@ export function lookupArchivedListingVersion(query: {
 
 /** The one archived Listing at this address, or null when there is none or the address is ambiguous. */
 export function findArchivedListingVersion(query: {
-  listingId: string; version: string; seller?: string;
+  listingId: string; version: string; seller?: string; contentHash?: string;
 }): ArchivedListingVersion | null {
   const found = lookupArchivedListingVersion(query);
   return found?.kind === "unique" ? found.listing : null;
@@ -885,12 +887,39 @@ function publishArchivedListingVersions(): void {
 export const saveCatalog = (catalog: Catalog): void => setJson("catalog", catalog);
 export const loadRegistrations = (): Registration[] => getJson("registrations", []);
 export const saveRegistrations = (regs: Registration[]): void => setJson("registrations", regs);
+/** Keep synchronous catalog reads on one SQLite snapshot, even across a separate indexer's commit. */
+export const readCatalogSnapshot = <T>(read: () => T): T => db.transaction(read)();
+
 export const loadScanState = () => normalizeScanState(getJson("scan-state", { lastSeenTxId: 0, listings: {}, deals: {} }));
+
+// BB-4 with intrinsic keys depends only on the binding bytes. Keep the checked view separate
+// from scan evidence, and never trust a persisted flag or timestamp across processes.
+const checkedJobs = new Map<string, { source: string; bindings: BundleBinding[] }>();
+function checkedBindings(jobId: string, rows: BundleBinding[]): BundleBinding[] {
+  const source = JSON.stringify(rows);
+  const cached = checkedJobs.get(jobId);
+  if (cached?.source === source) return cached.bindings;
+  // Verify a detached snapshot, so a caller cannot change the cache by mutating its saved state.
+  const bindings = (JSON.parse(source) as unknown[]).map(verifyDemosBundleBinding)
+    .filter((binding): binding is BundleBinding => binding !== null && binding.jobId === jobId);
+  checkedJobs.set(jobId, { source, bindings });
+  return bindings;
+}
+
+export function loadVerifiedBundleBindings(jobId: string): BundleBinding[] {
+  const { bundleBindings } = loadScanState();
+  if (!Object.hasOwn(bundleBindings, jobId)) return [];
+  return structuredClone(checkedBindings(jobId, bundleBindings[jobId]));
+}
+
 export const saveScanState = db.transaction((state: ScanState): void => {
   const normalized = normalizeScanState(state);
   ingestLegacyRevocations(normalized.revocations);
   const { chainIdentity: retiredChain, withheldChainIdentity: retiredWithheld, ...canonical } = normalized;
   setJson("scan-state", { ...canonical, revocations: {} });
+  // Warm changed jobs on write. A restart or another writer's change is checked on first read.
+  for (const job of checkedJobs.keys()) if (!Object.hasOwn(canonical.bundleBindings, job)) checkedJobs.delete(job);
+  for (const [job, rows] of Object.entries(canonical.bundleBindings)) checkedBindings(job, rows);
 });
 /**
  * Remove active cache rows that belong to a replaced chain. Registrations and
