@@ -31,6 +31,7 @@ const refused = async (env, pattern, args) => {
 for (const [name, file, timeout] of [
   ["admit the exact rig seller CREATE through scan and index", "listing-create.ts"],
   ["refuse older deals for a Listing with a private http seller address, with the reason", "older-deal.ts"],
+  ["claim a fresh data directory despite a concurrent start or a leftover stamp file", "data-network.ts"],
   // Indexes several thousand CREATEs in all.
   ["catch the rig index up over runs that each stop at the block limit", "index-catch-up.ts", 180_000],
   // Each rejected CREATE is its own full-sync commit, so a slow disk can need minutes.

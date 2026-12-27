@@ -65,7 +65,7 @@ Verify Deal and the index check a deal in the older format only if its Listing h
 
 Pages and JSON envelopes show the label and digest. Signed Listing, OpenAPI and Listing schema responses preserve their original body. Check `X-DACS-Label`, `X-DACS-Profile-Hash` and `X-DACS-Pin-Version` on those and on conditional responses. HTTP headers use the ASCII spelling `rig - not testnet`.
 
-Stop the server before replacing the profile. For a changed digest, use a fresh directory, rebuild and recheck. Keep the old profile with its state. Never remove the `.dacs-directory-network` stamp to reuse a directory. Rig refuses nonempty unstamped directories. Testnet adopts older unstamped state. Rig builds use `.next-rig` and the checked launcher. For testnet, return to its own checkout and follow [the testnet instructions](../testnet/DEPLOY-TESTNET.md).
+Stop the server before replacing the profile. For a changed digest, use a fresh directory, rebuild and recheck. Keep the old profile with its state. Never remove the `.dacs-directory-network` stamp to reuse a directory. Rig refuses nonempty unstamped directories. Only its own temporary stamp files (`.dacs-directory-network.<uuid>`), which an interrupted first start can leave behind, don't count. Testnet adopts older unstamped state. Rig builds use `.next-rig` and the checked launcher. For testnet, return to its own checkout and follow [the testnet instructions](../testnet/DEPLOY-TESTNET.md).
 
 ## Loopback smoke test
 

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { DATA_DIR_MODE } from "./dataFolderMode.js";
 import { directoryRig } from "./rig.js";
 
+const TEMPORARY_STAMP = /^\.dacs-directory-network\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 /** A startup check may inspect an existing stamp without creating state. */
 export function matchingDataStamp(dir: string, expected: string): boolean {
   const stamp = join(dir, ".dacs-directory-network");
@@ -13,6 +15,23 @@ export function matchingDataStamp(dir: string, expected: string): boolean {
     throw new Error("DACS_DIRECTORY_DATA network or rig profile mismatch");
   }
   return true;
+}
+
+/**
+ * A temporary stamp file that `ensureDataNetwork` writes, from a start still running or one that crashed.
+ * It holds the expected stamp or, when its writing was cut short, only the first part of it.
+ */
+function isTemporaryStamp(dir: string, name: string, expected: string): boolean {
+  if (!TEMPORARY_STAMP.test(name)) return false;
+  const path = join(dir, name);
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && stat.size <= expected.length && expected.startsWith(readFileSync(path, "utf8"));
+  } catch (error) {
+    // The start that wrote it has just removed it.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
 }
 
 // Claim the directory before opening SQLite, importing legacy JSON or reading
@@ -27,7 +46,8 @@ export function ensureDataNetwork(dir: string): void {
   // Testnet has always owned unstamped state. Validate any existing stamp
   // (including older explicit testnet stamps), but only a rig publishes one.
   if (check() || !rig) return;
-  if (readdirSync(dir).length > 0) {
+  // Temporary stamp files are not data. They stay in place, since another start may still need its own.
+  if (!readdirSync(dir).every(name => isTemporaryStamp(dir, name, expected))) {
     if (check()) return;
     throw new Error("rig requires an empty or matching stamped data directory");
   }
