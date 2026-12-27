@@ -754,6 +754,40 @@ test("a locator whose content was rejected stays periodic after later transient 
   assert.equal(sql("SELECT status FROM artifacts WHERE locator=?", transient)[0].status, "dead-letter");
 });
 
+for (const [status, errorCode, code] of [[404, "NOT_FOUND", "STORAGE_NOT_FOUND"], [403, "PERMISSION_DENIED", "STORAGE_NOT_PUBLIC"]] as const) {
+  test(`a withdrawal the node first answered ${code} is applied later without a new transaction`, async () => {
+    const at = { listing: locator(700), marker: locator(701) };
+    resetIndex([{ primaryClaim: seller, displayName: "Seller", listingAnchors: [at.listing] }, later], 15);
+    chain({ [at.listing]: { data: JSON.stringify(listing) }, [at.marker]: { data: JSON.stringify(marker) } }, [at.marker, at.listing]);
+    // Moves the cursor far enough that no later pass replays the transaction naming the marker.
+    transactions.unshift(memo(100));
+    const readable = globalThis.fetch;
+    let refused = 0;
+    const refuse: typeof fetch = async (input, init) => {
+      if (!String(input).endsWith(at.marker)) return readable(input, init);
+      refused++;
+      return Response.json({ success: false, errorCode }, { status });
+    };
+    const pass = () => reindexAll({ nodeDeployment: onPinnedChain, resolveIdentities: async () => ({}), log: () => {} });
+    const listed = () => store.loadCatalog().sellers.flatMap((row) => row.listings).find((row) => row.contentHash === listingHash)?.status;
+    globalThis.fetch = refuse;
+    try {
+      await pass();
+      assert.equal(listed(), "active");
+      assert.equal(store.indexerDiagnostics({ deadLetterLocator: at.marker }).deadLetterDiagnostics.items[0]?.code, code);
+      const before = refused;
+      await pass();
+      assert.equal(refused, before, "not read again before it is due");
+    } finally { globalThis.fetch = readable; }
+    await pass();
+    assert.equal(listed(), "active", "readable now, but not due yet");
+    sql("UPDATE artifacts SET next_retry_at=0 WHERE locator=?", at.marker);
+    await pass();
+    assert.equal(listed(), "revoked");
+    assert.equal(store.indexerDiagnostics({ deadLetterLocator: at.marker }).deadLetterDiagnostics.returned, 0);
+  });
+}
+
 test("a pass reads at most 100 retries with transient failures first and at most 20 rejected", () => {
   resetIndex([later], 16);
   const transient = range(800, 120), rejected = range(950, 30);

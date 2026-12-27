@@ -229,7 +229,7 @@ test("OpenAPI and JSON Schema describe the listing discovery surface", () => {
   assert.ok(catalogStatusSchema.required.includes("chainResetSuspected"));
   assert.ok(catalogStatusSchema.required.includes("secondsSinceCursorAdvanced"));
   assert.ok(catalogStatusSchema.required.includes("cursorStalled"));
-  assert.equal(deadLetterDiagnosticSchema.properties.retryState.const, "exhausted");
+  assert.deepEqual(deadLetterDiagnosticSchema.properties.retryState.enum, ["exhausted", "periodic"]);
   assert.ok(listingRejectionDiagnosticSchema.properties.code.enum.includes("OWNER_CLAIM_BINDING"));
   assert.equal(indexerScanRunSchema.additionalProperties, false);
   assert.ok(!("error" in indexerScanRunSchema.properties));

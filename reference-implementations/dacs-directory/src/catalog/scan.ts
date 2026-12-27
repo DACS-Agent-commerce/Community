@@ -117,9 +117,9 @@ export function storageReadFailureCode(status: number, errorCode?: string): Stor
   // A server-side or transport-class status remains retryable even if an
   // untrusted error body happens to carry a terminal-looking code.
   if (status >= 500 || status < 100) return "STORAGE_RPC_UNAVAILABLE";
-  // Only the node's own answer is terminal: NOT_FOUND on a 404, PERMISSION_DENIED on a 403. Any
-  // other 4xx (a proxy's, a wrong route's; the node never answers 401) stays retryable rather than
-  // hiding an artifact, such as a revocation marker, for good (RB-6).
+  // Only the node's own answer is dead-lettered at once and read again on the slow schedule: NOT_FOUND
+  // on a 404, PERMISSION_DENIED on a 403. Any other 4xx (a proxy's, a wrong route's; the node never
+  // answers 401) keeps the fast retries, so an artifact such as a revocation marker is not held back (RB-6).
   if (status === 404) return normalized === "NOT_FOUND" ? "STORAGE_NOT_FOUND" : "STORAGE_RPC_UNAVAILABLE";
   if (status === 403) return normalized === "PERMISSION_DENIED" ? "STORAGE_NOT_PUBLIC" : "STORAGE_RPC_UNAVAILABLE";
   if (status === 401) return "STORAGE_RPC_UNAVAILABLE";

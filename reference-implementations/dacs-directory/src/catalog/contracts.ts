@@ -187,7 +187,10 @@ export const deadLetterDiagnosticSchema = {
     attempts: { type: "integer", minimum: 1 },
     firstSeenAt: { type: "integer" },
     lastSeenAt: { type: "integer" },
-    retryState: { const: "exhausted" },
+    retryState: {
+      enum: ["exhausted", "periodic"],
+      description: "periodic: the locator is still read again on a slow schedule. exhausted: no further read is scheduled; a new transaction that names it still causes one.",
+    },
   },
 } as const;
 
