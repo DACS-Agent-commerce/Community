@@ -51,6 +51,19 @@ for (const code of ["STORAGE_NOT_FOUND", "STORAGE_NOT_PUBLIC"]) {
     fail(at, code);
     assert.equal(isDue(at, Date.now() + HOUR), true);
   });
+
+  test(`a legacy ${code} after four outages counts as one prior unavailable answer`, () => {
+    const at = locator(2);
+    fail(at, code);
+    // The old writer counted four transient failures and one unavailable answer together.
+    sql("UPDATE artifacts SET retry_count=5, next_retry_at=NULL WHERE locator=?", at);
+    sql("UPDATE dead_letters SET attempts=5 WHERE locator=?", at);
+    assert.equal(isDue(at), true);
+    fail(at, code);
+    assert.equal(diagnostic(at).attempts, 2);
+    assert.equal(isDue(at, NOW + 2 * HOUR - 1), false);
+    assert.equal(isDue(at, NOW + 2 * HOUR), true);
+  });
 }
 
 test("a locator dead-lettered before these reads were scheduled is due at once", () => {
