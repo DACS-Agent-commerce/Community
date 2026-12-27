@@ -285,6 +285,44 @@ test("the final anchor read cannot cross the total deadline and return files", a
   } finally { Date.now = originalNow; globalThis.fetch = originalFetch; }
 });
 
+test("only a published higher version releases an unreadable old anchor from the discovery index", async (t) => {
+  const raw = { dacsVersion: "1", listingId: "svc-2", listingVersion: 2 };
+  const current = { ...listingRecord(2), version: 2, contentHash: contentHash(raw) };
+  const old = { locator: locator(1), listingId: current.listingId, version: 1, contentHash: "42".repeat(32) };
+  const save = (heldListingVersions: typeof old[]) => store.saveCatalog({
+    catalogVersion: "1", generatedAt: 1,
+    sellers: [{ primaryClaim: claim, displayName: "seller", listings: [current], heldListingVersions }] as never,
+  });
+  let successor: unknown = raw;
+  let oldReads = 0;
+  t.mock.method(globalThis, "fetch", async (input: unknown) => {
+    if (String(input).endsWith(locator(1))) {
+      oldReads++;
+      return Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
+    }
+    return Response.json({ success: true, owner: `0x${hex}`, data: successor });
+  });
+  const get = () => GET(new NextRequest(`http://localhost/api/dacs/wellknown-files?claim=${claim}`));
+  save([old]);
+  const response = await get();
+  assert.equal(response.status, 200);
+  const { files } = await response.json();
+  assert.ok(files["/.well-known/agent.json"]);
+  const { listings } = JSON.parse(files["/.well-known/dacs/listings.json"]);
+  assert.deepEqual(listings.map((l: { version: number }) => l.version), [2]);
+  assert.equal(oldReads, 0);
+  assert.deepEqual(store.loadStoredCatalog().sellers[0].heldListingVersions, [old]);
+
+  for (const version of [2, 3]) {
+    save([{ ...old, version }, old]);
+    assert.equal((await get()).status, 503, "an older hold at the same locator cannot hide a possible current version");
+  }
+  save([old]);
+  for (successor of [null, { ...raw, listingVersion: 3 }]) {
+    assert.equal((await get()).status, 503, "a missing or changed successor cannot prove supersession");
+  }
+});
+
 // A reindex can remove an unread prior Listing from listings while retaining its version internally.
 for (const visible of [false, true]) {
   for (const failure of ["denied", "missing", "outage"] as const) {

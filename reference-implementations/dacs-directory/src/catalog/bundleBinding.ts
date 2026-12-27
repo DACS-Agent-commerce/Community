@@ -3,11 +3,13 @@ import { createHash } from "node:crypto";
 import { contentHash } from "./canonical.js";
 import { canonicalDemosAgentClaim } from "./claimRef.js";
 import {
+  demosPrimaryClaimKey,
   resolvePrimaryClaimKey,
   resolveDemosPrimaryClaimKey,
   sameResolvedPrimaryClaim,
   verifyResolvedPrimaryClaimSignature,
   type ResolvePrimaryClaimKey,
+  type ResolvedPrimaryClaimKey,
 } from "./primaryClaimKey.js";
 import { canonicalSignatureBytes } from "./signatureValue.js";
 import type { BundleBinding } from "./types.js";
@@ -46,14 +48,11 @@ function withinBindingLimit(raw: Record<string, unknown>): boolean {
 }
 
 /**
- * BB-4 plus structural ingress. Unknown top-level members remain in the
+ * Structural ingress. Unknown top-level members remain in the
  * signed scope so a newer-minor field can never be silently stripped.
  * Total over untrusted parsed JSON: anything that fails verification is null.
  */
-export async function verifyBundleBinding(
-  value: unknown,
-  resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
-): Promise<BundleBinding | null> {
+function parseBinding(value: unknown): BundleBinding | null {
   const raw = record(value);
   const signature = record(raw?.signature);
   if (
@@ -69,13 +68,18 @@ export async function verifyBundleBinding(
     typeof signature.signer !== "string" || typeof signature.value !== "string"
   ) return null;
 
-  const signer = await resolvePrimaryClaimKey(raw.signer, signature.algorithm, resolveKey);
-  const signatureSigner = await resolvePrimaryClaimKey(signature.signer, signature.algorithm, resolveKey);
+  return raw as BundleBinding;
+}
+
+function authenticateBinding(
+  raw: BundleBinding, signer: ResolvedPrimaryClaimKey | null, signatureSigner: ResolvedPrimaryClaimKey | null,
+): BundleBinding | null {
+  const { signature } = raw;
   if (!signer || !signatureSigner || !sameResolvedPrimaryClaim(signer, signatureSigner)) return null;
   const sig = canonicalSignatureBytes(signature.value);
   if (!sig) return null;
 
-  const scope = { ...raw };
+  const scope: Record<string, unknown> = { ...raw };
   delete scope.signature;
   let hash: string;
   try {
@@ -92,6 +96,25 @@ export async function verifyBundleBinding(
   return verified ? { ...raw, signature: {
     algorithm: signature.algorithm, signer: signature.signer, value: signature.value,
   } } as BundleBinding : null;
+}
+
+/** The catalog uses only intrinsic Demos keys, so a synchronous save can finish BB-4 before returning. */
+export function verifyDemosBundleBinding(value: unknown): BundleBinding | null {
+  const raw = parseBinding(value);
+  if (!raw) return null;
+  return authenticateBinding(raw, demosPrimaryClaimKey(raw.signer, raw.signature.algorithm),
+    demosPrimaryClaimKey(raw.signature.signer, raw.signature.algorithm));
+}
+
+export async function verifyBundleBinding(
+  value: unknown,
+  resolveKey: ResolvePrimaryClaimKey = resolveDemosPrimaryClaimKey,
+): Promise<BundleBinding | null> {
+  const raw = parseBinding(value);
+  if (!raw) return null;
+  const { signature } = raw;
+  return authenticateBinding(raw, await resolvePrimaryClaimKey(raw.signer, signature.algorithm, resolveKey),
+    await resolvePrimaryClaimKey(signature.signer, signature.algorithm, resolveKey));
 }
 
 const bindingOrder = (left: BundleBinding, right: BundleBinding): number =>

@@ -16,6 +16,7 @@ import { directoryJson } from "@/src/catalog/networkResponse";
  */
 import { NextRequest } from "next/server";
 import { readAnchorResult } from "@/src/catalog/chain";
+import { sellerIdentity } from "@/src/catalog/discovery";
 import { findArchivedListingVersion, loadCatalog, loadScanState, resolveProgramAddress } from "@/src/catalog/store";
 import { listingEvidence } from "@/src/catalog/indexedListing";
 import { verifyReferencedListing } from "@/src/catalog/listingVerification";
@@ -28,17 +29,21 @@ export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
   let ref = q.get("ref");
   const rigListing = q.get("listing") === "1" && directoryRig();
+  let expectedHash: string | undefined;
   if (rigListing && !ref) {
     const listingId = q.get("listingId");
     const version = q.get("version");
     const seller = q.get("seller");
     const hash = q.get("contentHash");
     if (!listingId || !version || !seller || !hash) return directoryJson({ error: "missing Listing tuple" }, { status: 400 });
-    const listing = loadCatalog().sellers.find(s => s.primaryClaim === seller)?.listings
-      .find(l => l.listingId === listingId && String(l.version) === version && l.contentHash === hash)
-      ?? findArchivedListingVersion({ listingId, version, seller });
+    const identity = sellerIdentity(seller);
+    const listing = loadCatalog().sellers.flatMap(s => s.listings)
+      .find(l => l.listingId === listingId && String(l.version) === version && l.contentHash === hash &&
+        sellerIdentity(l.seller.primaryClaim) === identity)
+      ?? findArchivedListingVersion({ listingId, version, seller, contentHash: hash });
     if (!listing || listing.contentHash !== hash) return directoryJson({ error: "unknown Listing tuple" }, { status: 404 });
     ref = listing.anchor.locator;
+    expectedHash = hash;
   }
   const owner = q.get("owner");
   const name = q.get("name");
@@ -55,7 +60,8 @@ export async function GET(req: NextRequest) {
   }
   if (rigListing && read.status === "present") {
     const evidence = listingEvidence(read.record, ref, loadScanState().rigListingCreates);
-    if (!await verifyReferencedListing(evidence)) {
+    const verified = await verifyReferencedListing(evidence);
+    if (!verified || (expectedHash !== undefined && verified.contentHash !== expectedHash)) {
       return directoryJson({ error: "Listing anchor failed verification" }, { status: 502 });
     }
     return directoryJson({ ref, status: read.status, value: evidence.raw, rigAnchor: evidence.rigAnchor });
