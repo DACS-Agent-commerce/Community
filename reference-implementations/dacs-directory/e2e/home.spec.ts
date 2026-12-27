@@ -62,3 +62,22 @@ test("the Verify page gives up on a stalled lookup and can be used again", async
   await expect(page.getByRole("alert").filter({ hasText: "The chain records took too long to answer." })).toBeVisible();
   await expect(page.getByRole("button", { name: "Load deal" })).toBeEnabled();
 });
+
+test("the Verify page asks for the buyer only when the Directory names none", async ({ page }) => {
+  let owners = { status: 503, json: { error: "The catalog can't be read now." } as Record<string, unknown> };
+  await page.route("**/api/dacs/artifact?**", (route) => route.fulfill({ json: { value: { jobId: "job", parties: [] } } }));
+  await page.route("**/api/dacs/deal-owners?**", (route) => route.fulfill(owners));
+  await page.goto("/verify");
+  await page.getByLabel("Deal ID or bundle address").fill("stor-1");
+  const load = page.getByRole("button", { name: "Load deal" });
+  await load.click();
+  await expect(page.getByRole("alert").filter({ hasText: "The catalog can't be read now." })).toBeVisible();
+  await expect(page.getByLabel("Buyer claim")).toHaveCount(0);
+  owners = { status: 409, json: { error: "x", listMessage: "The network has changed." } };
+  await load.click();
+  await expect(page.getByRole("alert").filter({ hasText: "The network has changed." })).toBeVisible();
+  await expect(page.getByLabel("Buyer claim")).toHaveCount(0);
+  owners = { status: 200, json: { owners: null, buyerBundleRef: null } };
+  await load.click();
+  await expect(page.getByLabel("Buyer claim")).toBeVisible();
+});

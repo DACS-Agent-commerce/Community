@@ -104,15 +104,36 @@ export async function fetchDealListing(query: { ref: string } | {
   return { raw: value, locator: ref, rigAnchor };
 }
 
+interface DealOwners {
+  owners?: { buyer?: string; seller?: string } | null;
+  buyerBundleRef?: string | null;
+  sellerBundleRef?: string | null;
+  listMessage?: string;
+  error?: string;
+}
+
 /**
- * The storage address of the buyer's bundle for a deal id, or null when the catalog has no such deal.
- * Rejects with the Directory's own message when it refuses because the list is from another network.
+ * The Directory's answer about who registered a deal; its fields are empty when the catalog has no such deal.
+ * A request that fails or is refused rejects, with the Directory's own message when it gives one.
  */
+async function dealOwners(jobId: string, bundleRef?: string): Promise<DealOwners> {
+  const copy = bundleRef ? `&bundleRef=${encodeURIComponent(bundleRef)}` : "";
+  const { ok, reply } = await directoryReply(`/api/dacs/deal-owners?jobId=${encodeURIComponent(jobId)}${copy}`);
+  const answer = (reply ?? {}) as DealOwners;
+  if (!ok || answer.listMessage) {
+    throw new Error(answer.listMessage || answer.error || "The Directory could not look up this deal. Try again in a moment.");
+  }
+  return answer;
+}
+
+/** The storage address of the buyer's bundle for a deal id, or null when the catalog has no such deal. */
 export async function buyerBundleRef(jobId: string): Promise<string | null> {
-  const { reply } = await directoryReply(`/api/dacs/deal-owners?jobId=${encodeURIComponent(jobId)}`);
-  const { buyerBundleRef: ref, listMessage } = reply as { buyerBundleRef?: string | null; listMessage?: string };
-  if (!ref && listMessage) throw new Error(listMessage);
-  return ref || null;
+  return (await dealOwners(jobId)).buyerBundleRef || null;
+}
+
+/** The registered buyer of the deal that holds this copy, or null when the catalog names none. */
+export async function registeredBuyer(jobId: string, bundleRef: string): Promise<string | null> {
+  return (await dealOwners(jobId, bundleRef)).owners?.buyer || null;
 }
 
 /**
@@ -120,14 +141,12 @@ export async function buyerBundleRef(jobId: string): Promise<string | null> {
  * A missed deadline or an oversized reply is not "no registration": it rejects with its own error.
  */
 export async function registeredBundleRefs(jobId: string, bundleRef: string): Promise<{
-  owners: unknown;
-  buyerBundleRef: unknown;
-  sellerBundleRef: unknown;
+  owners?: unknown;
+  buyerBundleRef?: unknown;
+  sellerBundleRef?: unknown;
 } | null> {
   try {
-    const { ok, reply } = await directoryReply(
-      `/api/dacs/deal-owners?jobId=${encodeURIComponent(jobId)}&bundleRef=${encodeURIComponent(bundleRef)}`);
-    return ok ? reply as { owners: unknown; buyerBundleRef: unknown; sellerBundleRef: unknown } : null;
+    return await dealOwners(jobId, bundleRef);
   } catch (error) {
     if (error instanceof VerifyDealTimeoutError || error instanceof VerifyDealReplyTooLargeError) throw error;
     return null;

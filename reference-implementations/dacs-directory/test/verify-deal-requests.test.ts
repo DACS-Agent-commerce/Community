@@ -5,7 +5,8 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import {
   VERIFY_DEAL_MAX_REPLY_BYTES, VERIFY_DEAL_REQUEST_TIMEOUT_MS, VERIFY_DEAL_TIMEOUT_MESSAGE, VERIFY_DEAL_TOO_LARGE_MESSAGE,
-  VerifyDealReplyTooLargeError, VerifyDealTimeoutError, buyerBundleRef, fetchArtifact, registeredBundleRefs,
+  VerifyDealReplyTooLargeError, VerifyDealTimeoutError, buyerBundleRef, fetchArtifact,
+  registeredBundleRefs, registeredBuyer,
 } from "../src/components/verify-deal-requests.js";
 
 async function withFetch<T>(answer: (url: string, init: RequestInit | undefined) => Promise<Response>, run: () => Promise<T>): Promise<T> {
@@ -90,6 +91,7 @@ test("other failures keep their existing handling", async () => {
 const REQUESTS: [string, () => Promise<unknown>][] = [
   ["artifact", () => fetchArtifact("ref=stor-1")],
   ["deal id", () => buyerBundleRef("job")],
+  ["buyer", () => registeredBuyer("job", "stor-2")],
   ["deal-owners", () => registeredBundleRefs("job", "stor-2")],
 ];
 
@@ -161,4 +163,20 @@ test("a deal id resolves to the buyer's bundle, to nothing, or to the directory'
     async () => assert.equal(await buyerBundleRef("job"), null));
   await withFetch(async () => Response.json({ error: "x", listMessage: "another network" }, { status: 409 }),
     async () => { await assert.rejects(buyerBundleRef("job"), /^Error: another network$/); });
+});
+
+test("only an answer without an owner leaves the buyer unknown; a failed lookup is an error", async () => {
+  await withFetch(async () => Response.json({ owners: { buyer: "b", seller: "s" } }),
+    async () => assert.equal(await registeredBuyer("job", "stor-2"), "b"));
+  await withFetch(async () => Response.json({ owners: null, buyerBundleRef: null }),
+    async () => assert.equal(await registeredBuyer("job", "stor-2"), null));
+  for (const lookup of [() => registeredBuyer("job", "stor-2"), () => buyerBundleRef("job")]) {
+    for (const [answer, message] of [
+      [async () => Response.json({ error: "x", listMessage: "another network" }, { status: 409 }), /^Error: another network$/],
+      [async () => Response.json({ error: "the catalog is busy" }, { status: 503 }), /^Error: the catalog is busy$/],
+      [async () => Response.json({}, { status: 503 }), /could not look up this deal/],
+      [async () => new Response("", { status: 503 }), SyntaxError],
+      [async () => { throw new TypeError("fetch failed"); }, TypeError],
+    ] as const) await withFetch(answer, () => assert.rejects(lookup(), message));
+  }
 });

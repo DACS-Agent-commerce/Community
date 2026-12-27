@@ -3,12 +3,12 @@
  * Verify any deal — ONE input. The buyer's identity (needed to resolve the
  * bundle's owner-scoped referenced artifacts) is read from the bundle itself,
  * or looked up in the catalog for seller-anchored copies; a manual override
- * only appears if both fail.
+ * only appears if neither names one.
  */
 import { useState } from "react";
 import VerifyDeal from "@/src/components/VerifyDeal";
 import { ObservedOutcomeBadge } from "@/src/components/Badge";
-import { buyerBundleRef, fetchArtifact, registeredBundleRefs } from "@/src/components/verify-deal-requests";
+import { buyerBundleRef, fetchArtifact, registeredBuyer } from "@/src/components/verify-deal-requests";
 
 type Loaded = { ref: string; buyer: string; jobId?: string; outcome?: string };
 
@@ -41,8 +41,7 @@ export default function VerifyPage() {
 
       // 2. seller-anchored copy → the catalog knows the deal's owners.
       if (!buyer && jobId) {
-        const registered = await registeredBundleRefs(jobId, address);
-        buyer = (registered?.owners as { buyer?: string } | null | undefined)?.buyer ?? null;
+        buyer = await registeredBuyer(jobId, address);
       }
       // 3. manual override as last resort.
       if (!buyer && manualBuyer.trim()) buyer = manualBuyer.trim();
