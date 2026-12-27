@@ -42,7 +42,12 @@ async function currentRigEvidence(bundleRef: string, raw: Record<string, unknown
     resolveListing: async ({ listingId, version, contentHash }) => {
       if (typeof seller !== "string" || typeof listingId !== "string" ||
           !Number.isSafeInteger(version) || typeof contentHash !== "string") return null;
-      return fetchDealListing({ seller, listingId, version: String(version), contentHash });
+      try {
+        return await fetchDealListing({ seller, listingId, version: String(version), contentHash });
+      } catch (error) {
+        // The graph turns an exception into one general reason, which would hide this one.
+        return { refusal: (error as Error).message };
+      }
     },
   });
   // Only the finality step produces a committed context. Never downgrade an

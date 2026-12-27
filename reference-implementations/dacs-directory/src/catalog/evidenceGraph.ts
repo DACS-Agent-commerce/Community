@@ -32,7 +32,8 @@ export interface EvidenceGraph {
 }
 export interface EvidenceGraphDeps {
   read: (locator: string) => Promise<Record<string, unknown> | null>;
-  resolveListing: (ref: Record<string, unknown>) => Promise<ListingEvidence | null>;
+  /** The Listing, `{ refusal }` with the reason it can't be supplied, or null when there is no reason to give. */
+  resolveListing: (ref: Record<string, unknown>) => Promise<ListingEvidence | { refusal: string } | null>;
   commitment?: CommitmentVerifier;
   resolvePrimaryClaimKey?: ResolvePrimaryClaimKey;
 }
@@ -573,6 +574,7 @@ async function verifyCurrentEvidenceGraph(
   if (artifacts.length >= MAX_GRAPH_ARTIFACTS) return { ...fail("evidence graph exceeds size limit"), signaturesVerified };
   const listingRef = rec(raw.listingRef)!;
   const listed = await deps.resolveListing(listingRef);
+  if (listed && "refusal" in listed) return { ...fail(`listing reference failed: ${listed.refusal}`), signaturesVerified };
   const verifiedListing = listed && await verifyReferencedListing(listed, resolveKey);
   if (!verifiedListing || !wireSha256Ok(listingRef.contentHash) || verifiedListing.contentHash !== listingRef.contentHash || !exactListingTuple(listingRef, listed.raw)) return { ...fail("listing reference failed"), signaturesVerified };
   // The indexer resolves within one seller's catalog. Check that association

@@ -41,6 +41,18 @@ interface ArtifactReply {
   networkProfile?: { pinVersion: string; chainIdentity: string };
   /** Why the Directory checks nothing now; the reply then has no value. */
   listMessage?: string;
+  /** The node's answer when it was read: `present`, `absent` or `invalid`. */
+  status?: string;
+  /** Why the route refused the request. */
+  error?: unknown;
+}
+
+/** Why a reply holds no Listing, or null when it doesn't say. */
+function listingRefusal({ error, status }: ArtifactReply): string | null {
+  if (typeof error === "string" && error) return error;
+  if (status === "absent") return "the node has no record at the Listing's address";
+  if (status === "invalid") return "the record at the Listing's address is not a Listing";
+  return null;
 }
 
 /** The JSON of a reply, counted as it arrives so that one past the limit is never held or parsed. */
@@ -88,7 +100,10 @@ export async function fetchArtifact(params: string): Promise<Record<string, unkn
   return (await fetchArtifactReply(params)).value ?? null;
 }
 
-/** The proxy supplies provenance separately. Never extract it from the signed value. */
+/**
+ * The proxy supplies provenance separately. Never extract it from the signed value.
+ * A Listing asked for by its signed tuple that the Directory can't supply rejects with the Directory's reason.
+ */
 export async function fetchDealListing(query: { ref: string } | {
   listingId: string; version: string; seller: string; contentHash: string;
 }): Promise<ListingEvidence | null> {
@@ -98,7 +113,10 @@ export async function fetchDealListing(query: { ref: string } | {
     const raw = await fetchArtifact(`ref=${encodeURIComponent(query.ref)}`);
     return raw && { raw, locator: query.ref };
   }
-  const { ref, value, rigAnchor, networkProfile } = await fetchArtifactReply(new URLSearchParams({ listing: "1", ...query }).toString());
+  const reply = await fetchArtifactReply(new URLSearchParams({ listing: "1", ...query }).toString());
+  const refusal = "ref" in query ? null : listingRefusal(reply);
+  if (refusal) throw new Error(refusal);
+  const { ref, value, rigAnchor, networkProfile } = reply;
   if (!ref || ("ref" in query && query.ref !== ref) || !value || !rigAnchor ||
       networkProfile?.pinVersion !== pin.pinVersion || networkProfile.chainIdentity !== pin.chainIdentity) return null;
   return { raw: value, locator: ref, rigAnchor };
