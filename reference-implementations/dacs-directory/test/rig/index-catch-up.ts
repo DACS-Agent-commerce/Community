@@ -38,7 +38,7 @@ const run = (nodeDeployment = onChain(rigFacts.chainIdentity)) =>
 
 /**
  * CREATE blocks read by the next run, whether it completes or throws `refusal`. The reads of the saved position
- * are left out: its own block first, or block 1 last when no position was saved before.
+ * are left out: its own block at both gates, or block 1 last when no position was saved before.
  */
 async function blocksRead(refusal?: RegExp, nodeDeployment?: Deployment): Promise<number[]> {
   const { rigCreateProgress, chainBlock } = store.loadScanState();
@@ -46,8 +46,12 @@ async function blocksRead(refusal?: RegExp, nodeDeployment?: Deployment): Promis
   history.blockReads = [];
   if (refusal) await assert.rejects(run(nodeDeployment), refusal);
   else await run(nodeDeployment);
-  if (saved) assert.equal(history.blockReads.shift(), saved.number, "the saved block is read again first");
-  else if (history.blockReads.at(-1) === 1) history.blockReads.pop();
+  if (saved) {
+    assert.equal(history.blockReads.shift(), saved.number, "the saved block is read again first");
+    if (!refusal || store.loadScanState().rigCreateProgress) {
+      assert.equal(history.blockReads.pop(), saved.number, "the saved block is rechecked before either save");
+    }
+  } else if (history.blockReads.at(-1) === 1) history.blockReads.pop();
   return history.blockReads;
 }
 
@@ -88,7 +92,7 @@ test("a fresh index over more than 256 CREATE blocks reaches the tip in repeated
   }
   assert.equal(store.loadScanState().lastSeenTxId, LIMIT + 10);
   assert.equal(runs, 2);
-  assert.deepEqual(history.blockReads, [...blocks(1, LIMIT), 1, CreateHistory.blockOf(LIMIT), ...blocks(LIMIT + 1, LIMIT + 10)],
+  assert.deepEqual(history.blockReads, [...blocks(1, LIMIT), 1, CreateHistory.blockOf(LIMIT), ...blocks(LIMIT + 1, LIMIT + 10), CreateHistory.blockOf(LIMIT)],
     "the second run reads the block of the saved check again and continues from there");
   assert.equal(provenCreates(), LIMIT + 10);
   assert.deepEqual(listedIds().sort(), ["newest", "oldest"]);
@@ -193,7 +197,7 @@ test("a CREATE whose block was not confirmed yet is admitted by a later run insi
   assert.deepEqual(listedIds(), ["early"]);
 });
 
-test("unconfirmed CREATEs get their second look before the new ones and none after it", async () => {
+test("unconfirmed CREATEs get their second look before new ones and stay owed across a partial save", async () => {
   emptyRig();
   history.creates(2);
   history.transfers(3);
@@ -202,7 +206,8 @@ test("unconfirmed CREATEs get their second look before the new ones and none aft
   history.creates(LIMIT);
   history.transfers(2);
   assert.deepEqual(await blocksRead(catchingUp), [...blocks(1, 2), ...blocks(6, LIMIT + 3)]);
-  assert.deepEqual(await blocksRead(), blocks(LIMIT + 4, LIMIT + 5), "the two that are still unconfirmed take no more reads");
+  assert.deepEqual(await blocksRead(), [...blocks(1, 2), ...blocks(LIMIT + 4, LIMIT + 5)]);
+  assert.deepEqual(store.loadScanState().rigCreatesOwed?.map(({ txId }) => txId), [1, 2]);
 });
 
 test("a failed second look at an unconfirmed CREATE stops the run before the new ones and stays owed", async () => {

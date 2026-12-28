@@ -71,12 +71,10 @@ export async function checkSavedBlock(saved: SavedBlock, newest: ChainTip | null
 /**
  * The block to save with a position. `covered` is what the scan saw of it, `saved` the block this run found
  * unchanged, `firstHash` block 1's hash when the chain gate has read it and `savedTxId` the position `saved` was
- * saved with. An older `saved` block is replaced. One with the same or a higher number is kept: in private mode
- * always, on the public network without another check only when `covered` is not newer than `savedTxId`. A newer
- * transaction there must be in the block with the saved number, which must list it and still have the saved hash;
- * a lower block cannot hold it in the same history. A position that covers no transaction yet rests on block 1.
- * A block of another history does not prove the position. On the public network a new block must list the
- * position's transaction. In private mode a block may leave a transaction out for good, so there it is enough
+ * saved with. A newer transaction cannot inherit the saved proof. On either network it must name a
+ * later block or be included in the very same saved block. A position without transactions rests on block 1.
+ * On the public network a new block must list the position's transaction. In private mode a new block
+ * may leave a transaction out for good, so there it is enough
  * that the node, asked after it gave the block, still gives that transaction the same hash and block. That second
  * answer does not show which history the block came from: when two histories answer behind one address, private
  * mode can save a block of the other one. Throws otherwise, and when the node gives no such block.
@@ -85,16 +83,19 @@ export async function blockToSave(covered: PositionBlock | undefined, saved: Sav
   if (covered?.number === null) throw new Error(`transaction ${covered.txId} names no block`);
   const number = covered?.number ?? 1;
   if (saved && number <= saved.number) {
-    if (directoryRig() || !covered || covered.txId <= savedTxId) return saved;
+    if (!covered || covered.txId <= savedTxId) return saved;
     if (number < saved.number) throw new Error(`transaction ${covered.txId} is in block ${number}, below the saved block ${saved.number}`);
   }
   const first = saved?.firstHash ?? firstHash ?? (await requiredBlock(1)).hash;
   if (!covered) return { number, firstHash: first, hash: first };
-  if (covered.hash) return { number, firstHash: first, hash: covered.hash };
   if (covered.transactionHash === null) throw new Error(`transaction ${covered.txId} has no valid hash`);
+  if (covered.hash) {
+    if (number !== saved?.number) return { number, firstHash: first, hash: covered.hash };
+    if (covered.hash !== saved.hash) throw new Error(`block ${number} has another hash than the saved block`);
+  }
   const block = await requiredBlock(number);
   if (!listsTransaction(block, covered.transactionHash)) {
-    if (!directoryRig()) throw new Error(`block ${number} does not list transaction ${covered.txId}`);
+    if (number === saved?.number || !directoryRig()) throw new Error(`block ${number} does not list transaction ${covered.txId}`);
     const place = await readTransactionPlace(covered.txId);
     if (place?.hash !== covered.transactionHash || place.blockNumber !== number) {
       throw new Error(`block ${number} does not list transaction ${covered.txId}, and the node no longer places it there`);
