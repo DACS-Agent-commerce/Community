@@ -1,4 +1,5 @@
 import { listingCreateProof } from "./rigListingCreate.js";
+import { SettledWrites } from "./listingVersions.js";
 import { directoryRig, demosRpc } from "./rig.js";
 import { confirmedBlockIncludes, parseConfirmedBlock, type ConfirmedBlock as FinalityConfirmedBlock } from "./listingFinality.js";
 /**
@@ -32,7 +33,7 @@ import {
   verifyBundleBinding,
 } from "./bundleBinding.js";
 import type { BundleBinding, RegisteredDeal, RigCreateCheck, RigCreateChecks } from "./types.js";
-import { contentHash } from "./canonical.js";
+import { contentHash, storedValueHash } from "./canonical.js";
 import { deriveStorageAddress } from "./chain.js";
 import { finalityRule, isTipId, observeTip, settledTip, type TipObservation } from "./scanFinality.js";
 
@@ -50,6 +51,7 @@ export interface PositionBlock { txId: number; transactionHash: string | null; n
 export interface ScannedArtifacts {
   /** listing anchor address → owner address */
   listings: Map<string, string>;
+  settledWrites: SettledWrites;
   rigListingCreates?: Record<string, string>;
   /**
    * Set only when the block limit or an unreadable block stopped a rig scan that had walked its whole
@@ -375,7 +377,8 @@ export async function validAgreementForDiscovery(data: Record<string, unknown>, 
 }
 
 /** Exact target/content attribution for a whole-value StorageProgram write. */
-export function storageWriteCandidate(value: unknown, parsedEnvelope?: Record<string, unknown> | null): StorageWriteCandidate | null {
+export function storageWriteCandidate(value: unknown, parsedEnvelope?: Record<string, unknown> | null,
+  settledWrites?: SettledWrites): StorageWriteCandidate | null {
   const tx = objectValue(value);
   if (!tx || tx.status !== "confirmed" || tx.type !== "storageProgram") return null;
   if (!Number.isSafeInteger(tx.blockNumber) || Number(tx.blockNumber) < 0) return null;
@@ -388,11 +391,12 @@ export function storageWriteCandidate(value: unknown, parsedEnvelope?: Record<st
   if (!write || (write.operation !== "CREATE_STORAGE_PROGRAM" && write.operation !== "WRITE_STORAGE")) return null;
   if (write.storageAddress !== tx.to) return null;
   const data = objectValue(write.data);
-  if (!data) return null;
-  let hash: string;
-  const storableHash = storableContentHash(data);
-  if (storableHash === null) return null;
-  hash = storableHash;
+  const hash = data && storableContentHash(data);
+  // Even an unhashable replacement rules out relying on an unread prior copy.
+  if (settledWrites && isTipId(tx.id)) {
+    settledWrites.record(tx.to, tx.id, data && hash !== null ? storedValueHash(data) : null);
+  }
+  if (hash === null) return null;
   return {
     locator: tx.to,
     contentHash: hash,
@@ -550,6 +554,7 @@ export async function scanChain(
   const addresses = new Set<string>();
   for (const locator of opts.retryLocators ?? []) if (/^stor-[0-9a-f]{40}$/.test(locator)) addresses.add(locator);
   const writeCandidates: StorageWriteCandidate[] = [];
+  const settledWrites = new SettledWrites();
   const rig = directoryRig();
   const rigCreateCandidates: RigCreateCheck[] = [];
   const rigListingCreates: Record<string, string> = Object.create(null);
@@ -610,7 +615,7 @@ export async function scanChain(
       for (const address of inTx) addresses.add(address);
       const transaction = objectValue(tx);
       const envelope = transaction?.status === "confirmed" && transaction.type === "storageProgram" ? parsedObject(transaction.content) : null;
-      const candidate = storageWriteCandidate(tx, envelope);
+      const candidate = storageWriteCandidate(tx, envelope, settledWrites);
       if (candidate) {
         writeCandidates.push(candidate);
         if (rig && envelope) {
@@ -850,7 +855,7 @@ export async function scanChain(
   }
 
   // Transactions are walked newest first; candidates queue in chain order.
-  return { listings, deals, programs, positionBlock, ...(rig && { rigListingCreates, rigCreatesCheckedThrough, rigCreatesOwed }),
+  return { listings, settledWrites, deals, programs, positionBlock, ...(rig && { rigListingCreates, rigCreatesCheckedThrough, rigCreatesOwed }),
     revocations: new Map([...revocations].map(([hash, candidates]) => [hash, [...candidates].reverse()])),
     unreadRevocationMarkers, bundleBindings, bundleBindingOverflow, omittedBindings,
     txsScanned: scanned, highestTxId, complete, chainTip: observedTip, observedTip, tipObservation, observations, failures, scanError };

@@ -42,6 +42,12 @@ const listing = {
     Buffer.from("dacs-listing:v1:" + contentHash(listingScope)), privateKeyFromSeed(seed))).toString("base64url") },
 };
 
+const second = `stor-${"c".repeat(40)}`;
+const secondScope = { ...listingScope, listingVersion: 2 };
+const secondHash = contentHash(secondScope);
+const secondListing = { ...secondScope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+  Buffer.from("dacs-listing:v1:" + secondHash), privateKeyFromSeed(seed))).toString("base64url") } };
+
 /** node2's getNetworkInfo `nodeVersion` for the pinned commit. */
 const cleanBuild = { commit: PINNED_DEMOS_NODE_BUILDS[0], dirty: false, builtAt: "2026-10-14T16:45:24Z" };
 type NodeReply = { nodeVersion?: Record<string, unknown>; chain: string; failure?: "http" | "timeout" | "malformed"; historyDown?: boolean;
@@ -125,6 +131,335 @@ test("index-now treats build drift as a warning on the pinned chain", async () =
     assert.equal(Boolean(body.nodeBuildWarning), nodeVersion !== cleanBuild);
     assert.equal(store.loadCatalog().sellers[0].listings[0].status, "active");
   }
+});
+
+test("index-now retains a newer version known only from the completed scan", async (t) => {
+  const other = `stor-${"d".repeat(40)}`;
+  const owner = `0x${seller.slice(-64)}`;
+  const originalFetch = globalThis.fetch;
+  const reads: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.startsWith("/storage-program/")) reads.push(path.split("/").pop()!);
+    if (path === "/storage-program/" + second) return Response.json({ success: true, owner, data: secondListing });
+    return originalFetch(input, init);
+  });
+  const registration = { primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] };
+  store.saveRegistrations([registration]);
+  seedScanState({ ...currentState(), listings: { [anchor]: owner, [second]: owner, [other]: "0x" + "e".repeat(64) } });
+  node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+  const result = await indexNow();
+  assert.equal(result.status, 200);
+  assert.deepEqual(store.loadStoredCatalog().sellers[0].listings.map(({ version, status }) => [version, status]).sort(),
+    [[1, "superseded"], [2, "active"]]);
+  assert.deepEqual(reads, [anchor, second]);
+  assert.deepEqual(store.loadRegistrations(), [registration]);
+});
+
+test("index-now rechecks a crawl-only version through repeated holds and recovery", async (t) => {
+  node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+  const registration = { primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] };
+  const domain = "https://seller.example";
+  const previousDomains = store.loadDomains();
+  t.after(() => store.saveDomains(previousDomains));
+  store.saveDomains([domain]);
+  store.saveRegistrations([registration]);
+  store.saveCatalog(unchangedCatalog);
+  seedScanState(currentState());
+  const originalFetch = globalThis.fetch;
+  let unavailable = false;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (new URL(String(input)).pathname !== "/storage-program/" + second) return originalFetch(input, init);
+    reads++;
+    if (unavailable) return new Response(null, { status: 404 });
+    return Response.json({ success: true, owner: "0x" + seller.slice(-64), data: secondListing });
+  });
+  await reindexAll({ ...offlinePass, nodeDeployment: onPinnedChain, crawlWellKnown: async () => ({
+    agents: [{ domain, seller, listingAnchors: [second], activeListingAnchors: [second],
+      contentHashes: { [second]: secondHash }, revocations: [], bundleBindings: [] }], errors: [],
+  }) });
+  const record = () => store.loadStoredCatalog().sellers.find((s) => s.primaryClaim === seller)!;
+  const statuses = () => record().listings.map(({ version, status }) => [version, status]).sort();
+  assert.equal(store.loadScanState().listings[second], undefined);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  reads = 0;
+  assert.equal((await indexNow()).status, 200);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  unavailable = true;
+  for (let pass = 0; pass < 2; pass++) {
+    assert.equal((await indexNow()).status, 200);
+    assert.deepEqual(statuses(), [[1, "superseded"]]);
+    assert.deepEqual(record().heldListingVersions, [{ locator: second, listingId: "svc", version: 2, contentHash: secondHash }]);
+  }
+  unavailable = false;
+  assert.equal((await indexNow()).status, 200);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  assert.equal(record().heldListingVersions, undefined);
+  assert.equal(reads, 4);
+  assert.equal(store.loadScanState().listings[second], undefined);
+  assert.deepEqual(store.loadRegistrations(), [registration]);
+});
+
+for (const expired of [false, true]) {
+  test(expired ? "two refreshes cannot revive terms superseded by an expired crawl-only version"
+    : "failed full crawls hold a missing successor until a refresh verifies it", async (t) => {
+    node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+    const registration = { primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] };
+    const domain = "https://seller.example";
+    const previousDomains = store.loadDomains();
+    t.after(() => store.saveDomains(previousDomains));
+    store.saveDomains([domain]);
+    store.saveRegistrations([registration]);
+    store.saveCatalog(unchangedCatalog);
+    seedScanState(currentState());
+    const scope = expired ? { ...secondScope, validity: { notBefore: 1, notAfter: 2 } } : secondScope;
+    const hash = contentHash(scope);
+    const data = { ...scope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+      Buffer.from("dacs-listing:v1:" + hash), privateKeyFromSeed(seed))).toString("base64url") } };
+    const originalFetch = globalThis.fetch;
+    let reads = 0;
+    t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (new URL(String(input)).pathname !== "/storage-program/" + second) return originalFetch(input, init);
+      reads++;
+      return Response.json({ success: true, owner: "0x" + seller.slice(-64), data });
+    });
+    const pass = { ...offlinePass, nodeDeployment: onPinnedChain };
+    await reindexAll({ ...pass, crawlWellKnown: async () => ({
+      agents: [{ domain, seller, listingAnchors: [second], activeListingAnchors: [second],
+        contentHashes: { [second]: hash }, revocations: [], bundleBindings: [] }], errors: [],
+    }) });
+    const record = () => store.loadStoredCatalog().sellers.find((s) => s.primaryClaim === seller)!;
+    const statuses = () => record().listings.map(({ version, status }) => [version, status]).sort();
+    const evidence = [{ locator: second, listingId: "svc", version: 2, contentHash: hash }];
+    assert.equal(record().listings.find((l) => l.version === 1)?.status, "superseded");
+    reads = 0;
+    for (let i = 0; i < 2; i++) {
+      if (expired) {
+        assert.equal((await indexNow()).status, 200);
+        assert.deepEqual(record().unlistedListingVersions, evidence);
+        assert.equal(record().heldListingVersions, undefined);
+        assert.ok(!("unlistedListingVersions" in store.loadCatalog().sellers[0]));
+      } else {
+        await reindexAll({ ...pass, crawlWellKnown: async () => ({ agents: [], errors: [{ domain, error: "offline" }] }) });
+        assert.deepEqual(record().heldListingVersions, evidence);
+      }
+      assert.deepEqual(statuses(), [[1, "superseded"]]);
+    }
+    if (expired) assert.equal(reads, 2);
+    else {
+      assert.equal((await indexNow()).status, 200);
+      assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+      assert.equal(record().heldListingVersions, undefined);
+    }
+    assert.equal(store.loadScanState().listings[second], undefined);
+    assert.deepEqual(store.loadRegistrations(), [registration]);
+  });
+}
+
+test("refresh holds changed crawl-only bytes until a full crawl changes the declared hash", async (t) => {
+  node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+  const registration = { primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] };
+  const domain = "https://seller.example";
+  const previousDomains = store.loadDomains();
+  t.after(() => store.saveDomains(previousDomains));
+  store.saveDomains([domain]);
+  store.saveRegistrations([registration]);
+  store.saveCatalog(unchangedCatalog);
+  seedScanState(currentState());
+  const changedScope = { ...secondScope, description: "Different terms" };
+  const changedHash = contentHash(changedScope);
+  const changed = { ...changedScope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+    Buffer.from("dacs-listing:v1:" + changedHash), privateKeyFromSeed(seed))).toString("base64url") } };
+  const originalFetch = globalThis.fetch;
+  let data = secondListing;
+  let markerReads = 0;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/storage-program/" + marker) {
+      markerReads++;
+      return Response.json({ success: false, errorCode: "NOT_FOUND" }, { status: 404 });
+    }
+    if (path !== "/storage-program/" + second) return originalFetch(input, init);
+    return Response.json({ success: true, owner: "0x" + seller.slice(-64), data });
+  });
+  const pass = { ...offlinePass, nodeDeployment: onPinnedChain };
+  const crawl = (hash: string) => reindexAll({ ...pass, crawlWellKnown: async () => ({
+    agents: [{ domain, seller, listingAnchors: [second], activeListingAnchors: [second],
+      contentHashes: { [second]: hash }, revocations: [], bundleBindings: [] }], errors: [],
+  }) });
+  const record = () => store.loadStoredCatalog().sellers.find((s) => s.primaryClaim === seller)!;
+  const statuses = () => record().listings.map(({ version, status }) => [version, status]).sort();
+  await crawl(secondHash);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  data = changed;
+  const assertHeld = () => {
+    assert.deepEqual(statuses(), [[1, "superseded"]]);
+    assert.deepEqual(record().heldListingVersions, [{ locator: second, listingId: "svc", version: 2, contentHash: secondHash }]);
+  };
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await indexNow()).status, 200);
+    assertHeld();
+    assert.ok(rejections().includes("DECLARED_CONTENT_HASH_MISMATCH"));
+  }
+  await crawl(secondHash);
+  assertHeld();
+  await reindexAll({ ...pass, crawlWellKnown: async () => ({ agents: [], errors: [{ domain, error: "offline" }] }) });
+  assert.equal((await indexNow()).status, 200);
+  assertHeld();
+
+  // The full crawl now withdraws the changed bytes at the same address. Its marker returns 404.
+  const verified = await verifyStoredListing(changed, second);
+  assert.ok(verified);
+  const scope = { listingId: "svc", listingVersion: 2, listingContentHash: changedHash, revokedAt: 1 };
+  const signedMarker = { ...scope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+    Buffer.from("dacs-revocation:v1:" + contentHash(scope)), privateKeyFromSeed(seed))).toString("base64url") } };
+  const binding = await findValidListingRevocation([marker], verified, 2, async () => signedMarker);
+  assert.ok(binding);
+  await reindexAll({ ...pass, crawlWellKnown: async () => ({ errors: [], agents: [{ domain, seller,
+    listingAnchors: [second], activeListingAnchors: [], contentHashes: { [second]: changedHash },
+    revocations: [binding], bundleBindings: [] }] }) });
+  assert.equal(markerReads, 1);
+  assert.equal(store.retainedListingRevocation(changedHash), null);
+  assertHeld();
+  assert.equal(record().crawlListingContentHashes?.[second], null);
+
+  await crawl(changedHash);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  assert.equal(record().listings.find((l) => l.version === 2)?.contentHash, changedHash);
+  assert.equal(record().heldListingVersions, undefined);
+  assert.equal((await indexNow()).status, 200);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  assert.deepEqual(store.loadRegistrations(), [registration]);
+  assert.equal(store.loadScanState().listings[second], undefined);
+});
+
+test("an unread unsigned withdrawal holds the crawl-only successor until a full crawl verifies its marker", async (t) => {
+  node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+  const domain = "https://withdrawal.example";
+  const previousDomains = store.loadDomains();
+  t.after(() => {
+    store.saveDomains(previousDomains);
+    store.clearChainDerivedArtifacts();
+  });
+  store.saveDomains([domain]);
+  store.saveRegistrations([{ primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] }]);
+  store.saveCatalog(unchangedCatalog);
+  seedScanState(currentState());
+
+  const verified = await verifyStoredListing(secondListing, second);
+  assert.ok(verified);
+  const scope = { listingId: "svc", listingVersion: 2, listingContentHash: secondHash, revokedAt: 1 };
+  const signedMarker = { ...scope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+    Buffer.from("dacs-revocation:v1:" + contentHash(scope)), privateKeyFromSeed(seed))).toString("base64url") } };
+  const binding = await findValidListingRevocation([marker], verified, 2, async () => signedMarker);
+  assert.ok(binding);
+  const originalFetch = globalThis.fetch;
+  let readable = false;
+  let markerReads = 0;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/storage-program/" + marker) {
+      markerReads++;
+      if (!readable) return new Response(null, { status: 404 });
+    } else if (path !== "/storage-program/" + second) return originalFetch(input, init);
+    return Response.json({ success: true, owner: "0x" + seller.slice(-64),
+      data: path.endsWith(marker) ? signedMarker : secondListing });
+  });
+  const crawl = (withdrawn: boolean) => reindexAll({ ...offlinePass, nodeDeployment: onPinnedChain,
+    crawlWellKnown: async () => ({ errors: [], agents: [{ domain, seller, listingAnchors: [second],
+      activeListingAnchors: withdrawn ? [] : [second], contentHashes: { [second]: secondHash },
+      revocations: withdrawn ? [binding] : [], bundleBindings: [] }] }) });
+  const record = () => store.loadStoredCatalog().sellers.find((s) => s.primaryClaim === seller)!;
+  const statuses = () => record().listings.map(({ version, status }) => [version, status]).sort();
+  await crawl(false);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "active"]]);
+  await crawl(true);
+  assert.ok(markerReads > 0);
+  assert.equal(store.retainedListingRevocation(secondHash), null);
+  assert.deepEqual(statuses(), [[1, "superseded"]]);
+  assert.deepEqual(record().heldListingVersions, [{ locator: second, listingId: "svc", version: 2, contentHash: secondHash }]);
+  assert.equal(record().crawlListingContentHashes?.[second], null);
+  assert.equal((await indexNow()).status, 200);
+  assert.deepEqual(statuses(), [[1, "superseded"]]);
+
+  readable = true;
+  await crawl(true);
+  assert.deepEqual(statuses(), [[1, "superseded"], [2, "revoked"]]);
+  assert.equal(record().heldListingVersions, undefined);
+  assert.deepEqual(store.retainedListingRevocation(secondHash), binding);
+});
+
+function restartStore() {
+  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    "await import('./src/catalog/store.ts')"], { encoding: "utf8", timeout: 30_000, env: process.env });
+  assert.equal(child.status, 0, child.stderr);
+}
+
+for (const admission of [0, 1]) {
+  test(`replay from admission ${admission} keeps a crawl-only successor through a failed crawl`, async (t) => {
+    node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+    const domain = "https://seller.example";
+    const previousDomains = store.loadDomains();
+    t.after(() => store.saveDomains(previousDomains));
+    store.saveDomains([domain]);
+    store.saveRegistrations([{ primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] }]);
+    store.saveCatalog(unchangedCatalog);
+    seedScanState(currentState());
+    assert.equal((await indexNow()).status, 200);
+    const catalog = store.loadStoredCatalog();
+    const [first] = catalog.sellers[0].listings;
+    catalog.sellers[0].listings = [{ ...first, status: "superseded" },
+      { ...first, version: 2, contentHash: secondHash, anchor: { kind: "storage-program", locator: second } }];
+    store.saveCatalog(catalog);
+    const db = new Database(join(dataDirectory, "directory.sqlite"));
+    try {
+      assert.equal(db.prepare("UPDATE kv_state SET value_json=? WHERE key='listing-admission-schema-version'")
+        .run(String(admission)).changes, 1);
+    } finally { db.close(); }
+    restartStore();
+    assert.equal((await indexNow()).status, 409);
+    await reindexAll({ ...offlinePass, nodeDeployment: onPinnedChain,
+      crawlWellKnown: async () => ({ agents: [], errors: [{ domain, error: "offline" }] }) });
+    assert.equal(store.loadScanState().awaitingAdmissionReplay, undefined);
+    assert.equal(store.loadScanState().listings[second], undefined);
+    const record = () => store.loadStoredCatalog().sellers[0];
+    assert.deepEqual(record().listings.map(({ version, status }) => [version, status]), [[1, "superseded"]]);
+    assert.deepEqual(record().heldListingVersions, [{ locator: second, listingId: "svc", version: 2, contentHash: secondHash }]);
+    // The old schema retained no hosted declaration, even if the storage now answers.
+    const originalFetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (new URL(String(input)).pathname !== "/storage-program/" + second) return originalFetch(input, init);
+      return Response.json({ success: true, owner: "0x" + seller.slice(-64), data: secondListing });
+    });
+    assert.equal((await indexNow()).status, 200);
+    assert.deepEqual(record().listings.map(({ version, status }) => [version, status]), [[1, "superseded"]]);
+  });
+}
+
+test("a ready version 2 database must replay before serving or refreshing its saved offer", async () => {
+  node = { nodeVersion: cleanBuild, chain: PINNED_DEMOS_CHAIN_IDENTITY };
+  store.saveRegistrations([{ primaryClaim: seller, displayName: "Seller", listingAnchors: [anchor] }]);
+  store.saveCatalog(unchangedCatalog);
+  seedScanState(currentState());
+  assert.equal((await indexNow()).status, 200);
+  assert.equal(readyChain(), PINNED_DEMOS_CHAIN_IDENTITY);
+  assert.equal(store.loadCatalog().sellers[0].listings[0].status, "active");
+  const db = new Database(join(dataDirectory, "directory.sqlite"));
+  try {
+    assert.equal(db.prepare("UPDATE kv_state SET value_json='2' WHERE key='listing-admission-schema-version'").run().changes, 1);
+  } finally { db.close(); }
+  for (let i = 0; i < 2; i++) {
+    restartStore();
+    assert.equal(store.loadScanState().awaitingAdmissionReplay, true);
+    assert.deepEqual(store.loadCatalog().sellers[0].listings, []);
+    assert.equal((await indexNow()).status, 409);
+  }
+  await reindexAll({ ...offlinePass, nodeDeployment: onPinnedChain });
+  restartStore();
+  assert.equal(store.loadScanState().awaitingAdmissionReplay, undefined);
+  assert.equal(store.loadCatalog().sellers[0].listings[0].status, "active");
+  assert.equal((await indexNow()).status, 200);
 });
 
 test("index-now changes listings validators without advancing scan progress", async () => {

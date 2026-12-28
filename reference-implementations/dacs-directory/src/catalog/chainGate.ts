@@ -63,4 +63,4 @@ export async function servedChainUnchanged(
 /** True only when a complete pass on this chain, at the current schema, produced the scan state and catalog. */
 export const scanStateCurrent = (state: ScanState, chainIdentity: string, control: CatalogChain | null): boolean =>
   control?.evidenceChain === chainIdentity && control.readySchema === SCAN_STATE_SCHEMA_VERSION &&
-  state.schemaVersion === SCAN_STATE_SCHEMA_VERSION && state.chainBlock !== undefined;
+  !state.awaitingAdmissionReplay && state.schemaVersion === SCAN_STATE_SCHEMA_VERSION && state.chainBlock !== undefined;

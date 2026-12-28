@@ -23,9 +23,9 @@ export interface ListingDiagnosticCoordinates {
  * or malformed version must not be filled in, or a rejection would be shown
  * against another valid version.
  */
-function boundedCoordinates(listingId: string, version: unknown): ListingDiagnosticCoordinates | undefined {
+export function boundedCoordinates(listingId: unknown, version: unknown): ListingDiagnosticCoordinates | undefined {
   // DACS-1 Listing schema: URL-safe ASCII, at most 128 characters.
-  return /^[A-Za-z0-9._~-]{1,128}$/.test(listingId) && typeof version === "number" &&
+  return typeof listingId === "string" && /^[A-Za-z0-9._~-]{1,128}$/.test(listingId) && typeof version === "number" &&
       Number.isSafeInteger(version) && version >= 1
     ? { listingId, listingVersion: version }
     : undefined;

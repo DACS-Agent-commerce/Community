@@ -307,7 +307,8 @@ pages show for it:
 | `out-of-date` | No pass was complete for 30 minutes, whatever the reason | Last updated at \<time>. |
 | `network-reset` | The network was reset and the list is hidden until the next complete pass | The network was reset. The index is being rebuilt. |
 | `other-network` | The node serves another network than the configured one | The network has changed. This list is from the previous network, last updated at \<time>. |
-| `not-indexed` | No pass has completed yet | (empty) |
+| `not-indexed` | No pass has completed on a fresh install | (empty) |
+| `not-indexed` | The upgrade withheld the earlier reader's active Listings | The first full read of chain history after the upgrade is under way. Active Listings are withheld until it finishes. |
 
 While the state is `other-network` the list stays readable, but nothing in it is checked.
 Pages show no verified mark and no step that prepares or checks a purchase. Listing, seller,
@@ -420,8 +421,10 @@ current SDK seller runtime.
    first transaction. The list returns with the next complete pass, never half read. After a reset on
    the same chain identity the earlier catalog stays stored for the writers only, so verified
    withdrawals keep holding.
-   An index saved without such a block reads history once from the start. That is not a reset: the
-   list stays public and unchanged until that pass completes.
+   An index saved without such a block reads history once from the start. The earlier list stays
+   public unless the upgrade changes Listing admission rules. In that case the Directory withholds
+   active chain Listings and cached deal verdicts until a full pass succeeds. Pages and APIs explain
+   the first full read, including after a failed attempt or restart.
    An empty page of transactions before the start of the scan fails the pass. A failed page is not
    asked for again, so the next pass starts that read from the beginning.
    An ordinary pass counts only new transactions, so it goes on working when history is longer than
@@ -447,6 +450,8 @@ current SDK seller runtime.
    only a listing that sender owns or signed. An unsigned revoked or incomplete index row cannot
    introduce an active offer; its binding must first resolve a verified marker, or
    a separate complete active source must establish discovery eligibility.
+   An unread withdrawal identifying a known successor by anchor, content hash or Listing ID
+   keeps earlier versions superseded until a complete crawl resolves it.
    Once a marker verifies, the listing stays `revoked` with its
    binding even if the marker later cannot be read (RB-3).
    A cached marker that passes RB-4 can establish revocation. A cached rejection

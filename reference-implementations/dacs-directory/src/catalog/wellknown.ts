@@ -30,6 +30,8 @@ export interface WellKnownAgent {
   listingAnchors: string[];
   /** Complete active rows that may introduce offers; other anchors are withdrawal carriage only. */
   activeListingAnchors: string[];
+  /** Incomplete rows can still identify a previously verified version by locator. */
+  unresolvedWithdrawalAnchors?: string[];
   /** Per-anchor content hash asserted by the index (checked by the indexer). */
   contentHashes: Record<string, string>;
   revocations: RevocationBinding[];
@@ -37,6 +39,7 @@ export interface WellKnownAgent {
   withdrawalAuthenticated?: boolean;
   withdrawalHashes?: string[];
   incompleteWithdrawalHashes?: string[];
+  incompleteWithdrawalListingIds?: string[];
   withdrawalIndex?: { generatedAt: number; hash: string };
   /** BB-4-verified records from the optional DACS-1 bundle-binding index. */
   bundleBindings: BundleBinding[];
@@ -90,14 +93,26 @@ function listingIndexRevocation(entry: NonNullable<ListingIndex["listings"]>[num
 
 /** Whether this record completes a withdrawal check; discovery alone grants no authority. */
 export function listingIndexEntryIsComplete(value: unknown, seller: string): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return inspectListingIndexEntry(value, seller).complete;
+}
+
+function inspectListingIndexEntry(value: unknown, seller: string) {
   const entry = value as NonNullable<ListingIndex["listings"]>[number];
-  const hash = typeof entry.contentHash === "string" ? entry.contentHash.toLowerCase() : null;
+  const hash = typeof entry?.contentHash === "string" && /^[0-9a-fA-F]{64}$/.test(entry.contentHash)
+    ? entry.contentHash.toLowerCase() : null;
+  const rawLocator = entry?.anchor?.locator;
+  const locator = typeof rawLocator === "string" && /^stor-[0-9a-f]{40}$/.test(rawLocator) ? rawLocator : null;
+  const unreadable = { locator, hash, readable: false, complete: false } as const;
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      !locator || !hash || typeof entry.listingId !== "string" || !entry.listingId ||
+      !Number.isSafeInteger(entry.version) || entry.version < 1) return unreadable;
+  const complete = listingIndexMetadataIsComplete(entry, seller);
+  return { locator, hash, readable: true, complete } as const;
+}
+
+function listingIndexMetadataIsComplete(entry: NonNullable<ListingIndex["listings"]>[number], seller: string) {
   const summary = entry.summary;
-  if (typeof entry.listingId !== "string" || !entry.listingId || !Number.isSafeInteger(entry.version) || Number(entry.version) < 1 ||
-      !hash || !/^[0-9a-f]{64}$/.test(hash) || !entry.anchor || typeof entry.anchor !== "object" || Array.isArray(entry.anchor) ||
-      entry.anchor.kind !== "storage-program" ||
-      typeof entry.anchor.locator !== "string" || !/^stor-[0-9a-f]{40}$/.test(entry.anchor.locator)) return false;
+  if (typeof entry.anchor !== "object" || Array.isArray(entry.anchor) || entry.anchor.kind !== "storage-program") return false;
   // RB-6: an authenticated but malformed record cannot complete a withdrawal check.
   // Validate both statuses against the whole ListingIndexEntry, including optional known fields.
   if (!summary || typeof summary !== "object" || Array.isArray(summary) || typeof summary.title !== "string" ||
@@ -200,33 +215,33 @@ export async function crawlDomain(domain: string, deps: { fetchJson?: typeof fet
   const listingAnchors: string[] = [];
   const activeListingAnchors: string[] = [];
   const withdrawalOnlyAnchors = new Set<string>();
+  const unresolvedWithdrawalAnchors = new Set<string>();
   const revocations: RevocationBinding[] = [];
   const withdrawalHashes: string[] = [];
   const incompleteWithdrawalHashes: string[] = [];
+  const incompleteWithdrawalListingIds = new Set<string>();
   const contentHashes: Record<string, string> = {};
   const declaredHashes = new Map<string, string>();
   for (const entry of idx.listings ?? []) {
-    if (!entry || typeof entry !== "object") { incompleteWithdrawalHashes.push("*"); continue; }
-    const hash = typeof entry.contentHash === "string" && /^[0-9a-fA-F]{64}$/.test(entry.contentHash)
-      ? entry.contentHash.toLowerCase() : null;
+    const { hash, locator, readable, complete } = inspectListingIndexEntry(entry, seller);
     if (hash) withdrawalHashes.push(hash);
-    const locator = entry.anchor?.locator;
+    // Keep every usable identifier before skipping a row. Any one can identify a
+    // previously verified Listing, even when the row cannot supply a pointer.
+    if (!complete) {
+      if (locator) unresolvedWithdrawalAnchors.add(locator);
+      incompleteWithdrawalHashes.push(hash ?? "*");
+      if (typeof entry?.listingId === "string" && entry.listingId) incompleteWithdrawalListingIds.add(entry.listingId);
+    }
+    if (locator && (!complete || entry.status !== "active")) withdrawalOnlyAnchors.add(locator);
     // Check even incomplete rows before any can be skipped or supply declarations.
-    if (hash && typeof locator === "string" && /^stor-[0-9a-f]{40}$/.test(locator)) {
+    if (hash && locator) {
       const previous = declaredHashes.get(locator);
       if (previous && previous !== hash) {
         return { domain, error: "listings.json has conflicting content hashes for the same anchor" };
       }
       declaredHashes.set(locator, hash);
     }
-    const complete = listingIndexEntryIsComplete(entry, seller);
-    // Conflicting rows in one index cannot lend active eligibility to each other.
-    if (typeof locator === "string" && (!complete || entry.status !== "active")) withdrawalOnlyAnchors.add(locator);
-    if (
-      typeof entry.listingId !== "string" || !entry.listingId || !Number.isSafeInteger(entry.version) || Number(entry.version) < 1 ||
-      typeof locator !== "string" || !/^stor-[0-9a-f]{40}$/.test(locator) || !hash
-    ) { incompleteWithdrawalHashes.push(hash ?? "*"); continue; }
-    if (!complete) incompleteWithdrawalHashes.push(hash);
+    if (!readable) continue;
     if (complete && entry.status === "active") activeListingAnchors.push(locator);
     // Completeness gates active discovery and absence/holds, never marker resolution.
     // Ingest still verifies the listing publisher, owner, tuple, marker hash and signature.
@@ -240,6 +255,8 @@ export async function crawlDomain(domain: string, deps: { fetchJson?: typeof fet
   const bundleBindings: BundleBinding[] = [];
   const agent = { domain: base, seller, displayName, listingAnchors: [...new Set(listingAnchors)],
     activeListingAnchors: [...new Set(activeListingAnchors)].filter(anchor => !withdrawalOnlyAnchors.has(anchor)), contentHashes,
+    unresolvedWithdrawalAnchors: [...unresolvedWithdrawalAnchors],
+    incompleteWithdrawalListingIds: [...incompleteWithdrawalListingIds],
     revocations: [...new Map(revocations.map((binding) => [revocationBindingKey(binding), binding])).values()], bundleBindings,
     withdrawalAuthenticated, withdrawalHashes: [...new Set(withdrawalHashes)], incompleteWithdrawalHashes: [...new Set(incompleteWithdrawalHashes)],
     withdrawalIndex: { generatedAt: Number(idx.generatedAt), hash: actual } };

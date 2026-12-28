@@ -15,9 +15,10 @@
  * not independently prove chain inclusion while RPC bytes traverse the server.
  */
 import { ownArray } from "./scanState.js";
+import { listingVersionHolds, type SettledWrites } from "./listingVersions.js";
 // Pure vendored subpaths only; no substrate client dependency.
 import { ed25519Verify, publicKeyFromRaw } from "@kynesyslabs/dacs/crypto";
-import { contentHash } from "./canonical.js";
+import { contentHash, storedValueHash } from "./canonical.js";
 import { legacyListingHash } from "./legacyListingHash.js";
 import { usesCurrentBundleProfile } from "./bundleProfile.js";
 import { parseCciRecord } from "@kynesyslabs/dacs/identity";
@@ -211,6 +212,8 @@ export async function indexRegistration(
   scanState: ReturnType<typeof loadScanState> = loadScanState(),
   replayingHistory = false,
   onBundleRefused?: (refusal: BundleRefusal) => void,
+  settledWrites?: SettledWrites,
+  crawlIncomplete = false,
 ): Promise<SellerRecord> {
   const now = Date.now();
   // Owner evidence comes from what the owner signed, never from crawl data merged into `reg`.
@@ -248,7 +251,6 @@ export async function indexRegistration(
   // Per registration (seller), track all admitted versions before presentation
   // filters, once notBefore has arrived. Expiry/withdrawal/holds never reactivate old terms:
   // a held anchor keeps the versions it listed on an earlier pass, through consecutive holds.
-  const heldListingVersions: NonNullable<SellerRecord["heldListingVersions"]> = [];
   const listingVersions = new Map<string, { highest: number; hashes: Map<number, Set<string>> }>();
   const noteVersion = (listingId: string, version: number, contentHash: string) => {
     const versions = listingVersions.get(listingId) ?? { highest: version, hashes: new Map<number, Set<string>>() };
@@ -258,6 +260,8 @@ export async function indexRegistration(
     versions.hashes.set(version, hashes);
     listingVersions.set(listingId, versions);
   };
+  const { heldListingVersions, unlistedListingVersions, holdPriorVersions, crawlListingContentHashes } =
+    listingVersionHolds(prior, reg.listingAnchors, crawlIncomplete, noteVersion, reg.listingContentHashes);
   const listingArtifacts = new Map<string, ListingEvidence>();
   let identityBundle: Record<string, unknown> | undefined;
   const identityBundles: Record<string, unknown>[] = [];
@@ -291,12 +295,18 @@ export async function indexRegistration(
     if (replayingHistory) return false;
     const facts = priorKeptFacts[listing.contentHash];
     if (!facts || now - listing.catalogObservedAt > KEPT_LISTING_MAX_AGE_MS) return false;
+    if (settledWrites && !settledWrites.permitsCopy(listing.anchor.locator, facts.storageHash)) return false;
     if (facts.notAfter !== null && facts.notAfter < now) return false;
     if (hasPendingRevocationCandidates(listing.contentHash)) return false;
     return revocationCheckFor(listing.contentHash, reg.primaryClaim, facts.signer, retainedListingRevocation(listing.contentHash),
       (verifiedRevocations[listing.contentHash] ?? []).length > 0) === "absent";
   };
   for (const anchor of reg.listingAnchors) {
+    const unsigned = reg.listingContentHashes?.[anchor];
+    if (unsigned === null) {
+      holdPriorVersions(anchor);
+      continue;
+    }
     const read = await readAnchorResult(anchor);
     const anchored = read.status === "present" ? read.record : null;
     const verification = anchored ? await verifyAnchoredListingResult(anchored, anchor, scanState.rigListingCreates?.[anchor]) : null;
@@ -304,7 +314,6 @@ export async function indexRegistration(
       : !verification.ok ? { kind: "invalid", code: verification.code }
       : { kind: "verified", contentHash: verification.value.contentHash,
           binding: listingBindingRejection(verification.value.sellerClaim, anchored.owner, reg.primaryClaim) };
-    const unsigned = reg.listingContentHashes?.[anchor];
     const noticeInput = {
       ownerSignedAnchor: ownerSigned?.anchors.includes(anchor) ?? false,
       declarations: {
@@ -316,24 +325,19 @@ export async function indexRegistration(
     };
     const decision = decideListingNotice({ evidence, ...noticeInput });
     if (decision.action === "record") {
+      // Rejected bytes at a hosted pointer cannot restore terms its previous version superseded.
+      if (unsigned) holdPriorVersions(anchor);
       recordListingRejection(anchor, reg.primaryClaim, decision.code, decision.coordinates && verification?.ok
         ? listingDiagnosticCoordinates(verification.value.scope) : undefined, decision.publicNotice);
     }
     if (decision.action === "hold") {
-      for (const held of [
-        ...(prior?.listings ?? []).map((l) => ({ locator: l.anchor.locator, listingId: l.listingId, version: l.version, contentHash: l.contentHash })),
-        ...(prior?.heldListingVersions ?? []),
-      ]) {
-        if (held.locator !== anchor) continue;
-        noteVersion(held.listingId, held.version, held.contentHash);
-        heldListingVersions.push(held);
-      }
+      holdPriorVersions(anchor);
       // A passing fault says nothing about the anchor: the Listing stays as last observed, unless a held
       // notice or a saved declaration of other bytes already shows it was replaced, or it no longer stands.
       // A 4xx answer is not a passing fault and drops it.
       if (read.status === "unavailable" && !read.nodeRefusal && !noticeInput.heldCode) {
         for (const listing of prior?.listings ?? []) {
-          if (listing.anchor.locator !== anchor) continue;
+          if (listing.anchor?.locator !== anchor) continue;
           const stillStands = decideListingNotice({
             evidence: { kind: "verified", contentHash: listing.contentHash, binding: null }, ...noticeInput,
           }).action === "clear";
@@ -369,7 +373,10 @@ export async function indexRegistration(
         seller: { primaryClaim: summaryClaim, displayName }, artifactProfile: verified.profile, catalogObservedAt: now,
       });
     }
-    if (typeof validity?.notAfter === "number" && validity.notAfter < now) continue;
+    if (typeof validity?.notAfter === "number" && validity.notAfter < now) {
+      unlistedListingVersions.push({ locator: anchor, listingId, version, contentHash: verified.contentHash });
+      continue;
+    }
     // Verification work is bounded per pass: markers already verified come first (even when
     // an older snapshot omitted them from the queue), then the next pending candidates,
     // those anchored by the listing's owner or signing key first. Only one batch is ever selected.
@@ -446,10 +453,14 @@ export async function indexRegistration(
     // §6.3.6 / RB-2: SDK catalog clients derive the logical address from, and match the
     // revocation binding against, the exact signed `presentedBy`, CF-3 parameters included.
     // Only the summary is withheld; the verified artifact above stays deal evidence.
-    if (summaryPublicationRefusal(summaryClaim)) continue;
+    if (summaryPublicationRefusal(summaryClaim)) {
+      unlistedListingVersions.push({ locator: anchor, listingId, version, contentHash: verified.contentHash });
+      continue;
+    }
     keptListingFacts[verified.contentHash] = {
       notAfter: typeof validity?.notAfter === "number" ? validity.notAfter : null,
       signer: verified.signer,
+      storageHash: storedValueHash(anchored.data) ?? undefined,
     };
     listings.push({
       listingId,
@@ -823,6 +834,8 @@ export async function indexRegistration(
     cci,
     listings: listingsWithHint,
     ...(heldListingVersions.length ? { heldListingVersions } : {}),
+    ...(unlistedListingVersions.length ? { unlistedListingVersions } : {}),
+    ...(Object.keys(crawlListingContentHashes).length ? { crawlListingContentHashes } : {}),
     ...(Object.keys(keptListingFacts).length ? { keptListingFacts } : {}),
     deals,
     reputation,

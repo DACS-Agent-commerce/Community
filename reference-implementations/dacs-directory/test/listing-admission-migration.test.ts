@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { onPinnedChain, quietNodeAnswer } from "./fixtures/pinned-node.js";
 import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -66,9 +66,16 @@ for (const [key, value] of Object.entries({
   "registrations": [reg], "scan-state": { lastSeenTxId: 20, listings: { [locator(902)]: `0x${seller.slice(-64)}` }, deals: {} },
 })) put.run(key, JSON.stringify(value));
 seeded.close();
+const mainDirectory = join(directory, "main");
+mkdirSync(mainDirectory);
+copyFileSync(join(directory, "directory.sqlite"), join(mainDirectory, "directory.sqlite"));
+const main = new Database(join(mainDirectory, "directory.sqlite"));
+main.prepare("INSERT INTO kv_state VALUES ('listing-admission-schema-version', '1', 0)").run();
+main.close();
 
 const store = await import("../src/catalog/store.js");
 const { GET } = await import("../app/api/dacs/listings/route.js");
+const { listNotice, listStatus } = await import("../src/catalog/listState.js");
 const restart = () => {
   const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
     `const s=await import('./src/catalog/store.ts'); console.log(JSON.stringify(s.loadCatalog()))`],
@@ -86,6 +93,26 @@ test("old active admission decisions stay withheld through restart", async () =>
   assert.deepEqual(store.loadRegistrations(), [reg]);
   assert.equal(store.loadScanState().lastSeenTxId, 20);
   assert.equal(store.loadScanState().listings[locator(902)], `0x${seller.slice(-64)}`);
+});
+
+test("the first full read after upgrade is visible on the pages, status and list until publication", async () => {
+  const notice = listNotice();
+  assert.ok(notice);
+  assert.equal(notice.listState, "not-indexed");
+  assert.match(notice.listMessage, /first full .*after the upgrade is under way/i);
+  assert.match(notice.listMessage, /withheld/i);
+  assert.deepEqual(listStatus(20), notice);
+  const response = await GET(new NextRequest("https://directory.example/api/dacs/listings"));
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const { listState, listMessage } = await response.json();
+  assert.deepEqual({ listState, listMessage }, notice);
+  for (const stage of ["upgrade from admission version 1", "restart"]) {
+    const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+      `const s=await import('./src/catalog/listState.ts'); console.log(JSON.stringify(s.listNotice()))`],
+    { encoding: "utf8", env: { ...process.env, DACS_DIRECTORY_DATA: mainDirectory }, timeout: 30_000 });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), notice, stage);
+  }
 });
 
 test("the reset withholds cached deal verdicts and the reputation counted from them until a reindex", async () => {
@@ -163,4 +190,5 @@ test("a reindex returns only the old offers that pass the current reader", async
     catalog.sellers[0].listings.filter((l) => l.status === "active" && l.anchor.kind !== "fixture").map((l) => l.listingId);
   assert.deepEqual(returned(store.loadCatalog()), ["allowed-second-key"]);
   assert.deepEqual(returned(restart()), ["allowed-second-key"]);
+  assert.equal(listNotice(), null);
 });

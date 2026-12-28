@@ -8,6 +8,8 @@ import { directoryJson } from "@/src/catalog/networkResponse";
 import { NextRequest } from "next/server";
 import { scanStateCurrent, servedCatalogChain, servedChainUnchanged } from "@/src/catalog/chainGate";
 import { indexRegistration } from "@/src/catalog/indexer";
+import { mergeRefreshListingAnchors } from "@/src/catalog/listingVersions";
+import { ownerSignedRegistration } from "@/src/catalog/registrationSig";
 import { NETWORK_RESET_MESSAGE } from "@/src/catalog/listState";
 import { checkSavedBlock } from "@/src/catalog/savedBlock";
 import { readChainTip } from "@/src/catalog/scan";
@@ -54,7 +56,9 @@ export async function POST(req: NextRequest) {
     invalidateCatalogChain(served.chainIdentity);
     openChainReadWindow();
     try {
-      const record = await indexRegistration(reg, prior);
+      const working = { ...reg, listingAnchors: [...reg.listingAnchors], ownerSigned: await ownerSignedRegistration(reg) };
+      mergeRefreshListingAnchors(working, state.listings, prior);
+      const record = await indexRegistration(working, prior);
       const unchanged = await servedChainUnchanged(served.chainIdentity);
       if (!unchanged.ok) {
         return directoryJson({ error: `catalog not updated: ${unchanged.cause}` }, { status: unchanged.status });

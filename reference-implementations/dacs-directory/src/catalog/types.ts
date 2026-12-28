@@ -12,8 +12,8 @@ export interface Registration {
   displayName: string;
   /** Storage addresses of the agent's anchored listings. */
   listingAnchors: string[];
-  /** Trusted only when populated by the hash-verified well-known crawler. */
-  listingContentHashes?: Record<string, string>;
+  /** From the hash-verified well-known crawler. Null holds prior versions without authorizing a read. */
+  listingContentHashes?: Record<string, string | null>;
   /**
    * Deals offered as reputation evidence: bundle refs + the anchor owners
    * (needed to resolve owner-scoped referenced-artifact addresses on the real
@@ -275,11 +275,16 @@ export interface SellerRecord {
   listings: ListingSummary[];
   /** Versions a held anchor carried from an earlier pass into supersession (DACS-1 §6.3.4). Never served. */
   heldListingVersions?: Array<{ locator: string; listingId: string; version: number; contentHash: string }>;
+  /** Verified versions omitted by presentation filters. Supersession evidence only, never advertised. */
+  unlistedListingVersions?: SellerRecord["heldListingVersions"];
+  /** Last hosted declarations by anchor, independent of the bytes last read. Never served. */
+  crawlListingContentHashes?: Registration["listingContentHashes"];
   /**
    * By Listing content hash, what a kept copy needs when its anchor cannot be read: the signed
-   * `validity.notAfter` (null when none was signed) and the signing key. Never served.
+   * `validity.notAfter` (null when none was signed), signing key and whole stored value hash including
+   * the signature (absent on older rows). Never served.
    */
-  keptListingFacts?: Record<string, { notAfter: number | null; signer: string }>;
+  keptListingFacts?: Record<string, { notAfter: number | null; signer: string; storageHash?: string }>;
   deals: DealRecord[];
   reputation: {
     metricsUnavailableReason?: string;
@@ -356,6 +361,8 @@ export interface ScanState {
   schemaVersion?: number;
   /** Saved by a network reset and dropped by the next complete run; the public list is hidden between the two. */
   rebuilding?: boolean;
+  /** The admission upgrade withheld the previous reader's summaries pending a complete pass. */
+  awaitingAdmissionReplay?: boolean;
   /** Saved when a run adopts a list that has no recorded chain, and dropped by the next complete run. */
   listChainUnknown?: boolean;
   lastSeenTxId: number;

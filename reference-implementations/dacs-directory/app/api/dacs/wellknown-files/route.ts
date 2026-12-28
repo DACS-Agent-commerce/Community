@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
   const seller = notice ? undefined : loadStoredCatalog().sellers.find((s) => s.primaryClaim === claim);
   if (!seller) {
     return directoryJson(
-      { error: "no indexed listings for that claim — publish/index first", ...notice },
+      { error: notice?.listState === "not-indexed" ? notice.listMessage : "no indexed listings for that claim — publish/index first", ...notice },
       { status: 404 },
     );
   }

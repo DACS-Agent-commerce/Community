@@ -13,7 +13,7 @@ export const artifactProfiles = ["dacs-v0.1", "legacy-sdk-v0.1", "fixture-listin
 export const LIST_STATES = ["in-sync", "behind", "tip-unknown", "update-failed", "out-of-date",
   "network-reset", "other-network", "not-indexed"] as const;
 const listStateProperties = {
-  listState: { enum: LIST_STATES, description: "The state of the public list. Answers other than the status name it only for network-reset and other-network. update-failed: the last run failed or the node's newest transaction is below the saved position. out-of-date: the last complete run is older than 30 minutes. network-reset: the list is hidden until a complete run on the reset network. other-network: the node serves another network than the configured one, so nothing in the list can be checked now." },
+  listState: { enum: LIST_STATES, description: "The state of the public list. Other answers also report network-reset, other-network and not-indexed during the first full read after an admission upgrade. update-failed: the last run failed or the node's newest transaction is below the saved position. out-of-date: the last complete run is older than 30 minutes. network-reset: the list is hidden until a complete run on the reset network. other-network: the node serves another network than the configured one, so nothing in the list can be checked now." },
   listMessage: { type: "string", description: "The message shown with the state; empty before the first index." },
 } as const;
 const OTHER_NETWORK_REFUSAL = "The node serves another network than the configured one; the body carries listState and listMessage.";

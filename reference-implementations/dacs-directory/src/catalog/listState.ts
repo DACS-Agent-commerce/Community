@@ -22,10 +22,12 @@ const updatedAt = (catalog: Catalog): string => {
   return `updated at ${at.slice(0, 10)} ${at.slice(11, 16)} UTC.`;
 };
 
-/** The state that keeps the list from being shown as current: hidden after a reset, or from another network. Null otherwise. */
+/** Explain a reset, a network change or withheld pre-upgrade summaries before showing a timestamp. */
 export function listNotice(catalog: Catalog = loadCatalog()): ListStatus | null {
-  const { rebuilding, otherNetwork } = catalogHold();
+  const { rebuilding, otherNetwork, awaitingAdmissionReplay } = catalogHold();
   if (rebuilding) return { listState: "network-reset", listMessage: NETWORK_RESET_MESSAGE };
+  if (!otherNetwork && awaitingAdmissionReplay) return { listState: "not-indexed",
+    listMessage: "The first full read of chain history after the upgrade is under way. Active Listings are withheld until it finishes." };
   if (!otherNetwork || catalog.generatedAt === 0) return null;
   return { listState: "other-network",
     listMessage: `The network has changed. This list is from the previous network, last ${updatedAt(catalog)}` };
