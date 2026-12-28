@@ -150,10 +150,11 @@ pass after the upgrade reads the whole history once, however long the server ran
 4. Run the first pass with the temporary procedure above. The normal 15-minute limit is
    too short to rely on.
 
-Until that pass completes, the previous list stays public, whole and unchanged, and the
-pages say "Last updated at \<time>." If the pass fails or is stopped, the list still
-stays. The indexer does not ask again for a page that failed: one failed page ends the
-pass, and the next one starts the whole read again.
+On the first start the Directory withholds active chain Listings and cached deal verdicts.
+It keeps recorded withdrawals and fixtures. Pages and APIs say "The first full read of
+chain history after the upgrade is under way. Active Listings are withheld until it finishes."
+If the pass fails or stops, the notice stays until a full pass succeeds. One failed page
+ends the pass, and the next one starts the whole read again.
 
 What a full read costs, measured once and estimated from it:
 
@@ -171,8 +172,8 @@ An ordinary pass counts only new transactions, so it goes on working when histor
 longer than `DACS_SCAN_MAX_TXS`. A pass that reads all history cannot finish then, and
 every retry fails the same way until the setting is raised. That is the first pass after
 the upgrade above, a pass after a network reset, and a pass after an ordinary one that
-failed partway. After the upgrade the previous list stays with "Last updated at
-\<time>."; after a reset the list stays hidden with "The network was reset. The index is
+failed partway. After the upgrade, active chain Listings stay withheld with the first
+full read notice. After a reset the list stays hidden with "The network was reset. The index is
 being rebuilt." `lastRunReason` in `/api/dacs/status` gives the limit as the reason and
 names the setting.
 

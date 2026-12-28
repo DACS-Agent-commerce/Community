@@ -8,6 +8,7 @@ import { directoryRig } from "./rig.js";
 import { discoveredDealKey, normalizeScanState, ownArray, SCAN_STATE_SCHEMA_VERSION } from "./scanState.js";
 import { MAX_REGISTRATION_BUNDLE_BINDINGS, parseRegistration } from "./registration.js";
 import { ownerSignedRegistration } from "./registrationSig.js";
+import { collectUnresolvedWithdrawals, mergeScannedListingAnchors, mergeUnresolvedWithdrawals } from "./listingVersions.js";
 import { boundedJson } from "./artifactLimits.js";
 import { canonicalDemosAgentClaim } from "./claimRef.js";
 import { createHash } from "node:crypto";
@@ -443,7 +444,6 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
         `+${scan.listings.size} listing(s), +${scan.deals.size} deal(s); ` +
         `accumulated: ${Object.keys(state.listings).length} listing(s), ${Object.keys(state.deals).length} deal(s)`,
     );
-    const didOf = (addr: string) => `did:demos:agent:${addr.replace(/^0x/, "")}`;
     const known = new Set(regs.map((r) => r.primaryClaim));
 
     // Fold discovered listings/deals into synthetic registrations per seller.
@@ -462,10 +462,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       return discovered.get(claim)!;
     };
     // Index from the ACCUMULATED state, not just this pass's window.
-    for (const [anchor, owner] of Object.entries(state.listings)) {
-      const reg = sellerReg(didOf(owner));
-      if (!reg.listingAnchors.includes(anchor)) reg.listingAnchors.push(anchor);
-    }
+    mergeScannedListingAnchors(state.listings, sellerReg);
     for (const deal of Object.values(state.deals)) {
       if (!deal.owners.seller) continue; // unattributable — skip
       const reg = sellerReg(deal.owners.seller);
@@ -487,6 +484,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     }
     // ── Channel 3: §6.3.5 well-known crawl (hash-bound per-agent indexes) ──
     const domains = loadDomains();
+    const unresolvedWithdrawals = new Map<Registration, ReturnType<typeof collectUnresolvedWithdrawals>>();
     let crawlIncomplete = false;
     if (domains.length > 0) {
       const crawl = await (opts.crawlWellKnown ?? crawlDomains)(domains);
@@ -503,6 +501,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
         const reg = sellerReg(agent.seller) as Registration & { wellKnownDomains?: string[]; discovered?: boolean };
         // agent.json is unsigned: its name never replaces one the owner signed.
         if (agent.displayName && !reg.ownerSigned && reg.displayName.startsWith("agent ")) reg.displayName = agent.displayName;
+        const unresolved = collectUnresolvedWithdrawals(agent, unresolvedWithdrawals.get(reg));
         for (const anchor of agent.listingAnchors) {
           // A revoked or incomplete row can carry a marker, but cannot introduce an
           // active offer. Authenticated unresolved sources create holds; unsigned
@@ -511,7 +510,10 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
           if (!reg.listingAnchors.includes(anchor)) {
             const retained = retainedListingRevocation(agent.contentHashes[anchor]);
             if (!agent.activeListingAnchors.includes(anchor) && !wellKnownWithdrawalProvenance(agent) &&
-                canonicalDemosAgentClaim(retained?.sellerPrimaryClaim ?? "") !== agent.seller) continue;
+                canonicalDemosAgentClaim(retained?.sellerPrimaryClaim ?? "") !== agent.seller) {
+              unresolved.anchors.add(anchor);
+              continue;
+            }
             reg.listingAnchors.push(anchor);
             const declaredHash = agent.contentHashes[anchor];
             if (declaredHash) {
@@ -520,6 +522,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
             }
           }
         }
+        unresolvedWithdrawals.set(reg, unresolved);
         reg.wellKnownDomains = [...new Set([...(reg.wellKnownDomains ?? []), agent.domain])];
         if (agent.bundleBindings.length > 0) {
           reg.bundleBindings ??= [];
@@ -539,12 +542,18 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
           `+${agent.bundleBindings.length} bundle binding(s), index hash ✓)`);
       }
     }
+    // A seller known only through the crawl may have lost every pointer in this pass.
+    if (crawlIncomplete) for (const seller of prior.sellers) {
+      if (seller.discovered && (seller.listings.length || seller.heldListingVersions?.length ||
+          seller.unlistedListingVersions?.length)) sellerReg(seller.primaryClaim);
+    }
     const allRegs = [...regs, ...discovered.values()];
 
     const sellers = [];
     const indexedHashesBySeller = new Map<string, string[]>();
     for (const reg of allRegs) {
       const before = prior.sellers.find((s) => s.primaryClaim === reg.primaryClaim);
+      mergeUnresolvedWithdrawals(reg, before, unresolvedWithdrawals.get(reg));
       log(`indexing ${reg.displayName} (${reg.primaryClaim.slice(0, 24)}…)`);
       // Fail closed per seller: one that cannot be indexed is left out of this pass, never the whole catalog.
       const record = await indexRegistration(reg, before, opts.resolveIdentities, opts.resolveRecipe, (kind, count) => {
@@ -555,7 +564,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
         const jobId = JSON.stringify(refusal.jobId).replace(/[^\x20-\x7e]/g,
           (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
         log(`  bundle refused: job ${jobId} ${refusal.role} copy at ${refusal.locator}: ${refusal.reason}`);
-      }).then((record) => {
+      }, scan.settledWrites, crawlIncomplete).then((record) => {
         // Collect by identity, then exclude failures after ALL registrations. A
         // successful duplicate must not authorize pruning a failed sibling.
         const hashes = indexedHashesBySeller.get(reg.primaryClaim) ?? [];

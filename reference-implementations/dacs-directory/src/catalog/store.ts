@@ -411,8 +411,20 @@ if (getJson("listing-summary-readiness-schema-version", 0) < 1) db.transaction((
 const LISTING_VERSION_FLOORS_KEY = "listing-version-floors";
 const listingVersionFloorKey = (seller: string, listingId: string): string => `${seller}\n${listingId}`;
 db.transaction(() => {
-  if (getJson("listing-admission-schema-version", 0) >= 2) return;
+  const version = getJson<number>("listing-admission-schema-version", 0);
+  if (version >= 3) return;
   const catalog = getJson<Catalog>("catalog", { catalogVersion: "1", generatedAt: 0, sellers: [] });
+  const state = getJson<ScanState>("scan-state", { lastSeenTxId: 0, listings: {}, deals: {} });
+  // Version 2 reset admission but left the old cursor ready. A single-seller refresh
+  // could publish again without replaying withdrawals. Every publication records a
+  // chain, including legacy scanner labels that loadCatalogChain can adopt.
+  const published = getJson<CatalogChain | null>("catalog-chain", null) || state.chainIdentity || state.withheldChainIdentity;
+  if (catalog.generatedAt > 0 || (version === 2 && published)) {
+    setJson("scan-state", { ...state, awaitingAdmissionReplay: true });
+  }
+  setJson("listing-admission-schema-version", 3);
+  // Without a recorded chain version 2 could not have republished since its reset.
+  if (version === 2 && !published) return;
   const floors = getJson<Record<string, number>>(LISTING_VERSION_FLOORS_KEY, {});
   // Persisted rows predate any shape guarantee: a row without an anchor is
   // withheld like any other unauthenticated one, never a reason to stop startup.
@@ -422,6 +434,11 @@ db.transaction(() => {
     if (typeof listing.listingId !== "string" || !Number.isSafeInteger(listing.version) || listing.version < 1) continue;
     const key = listingVersionFloorKey(seller.primaryClaim, listing.listingId);
     floors[key] = Math.max(floors[key] ?? 0, listing.version);
+    // A failed crawl during replay must not lose a successor seen only before the reset.
+    if (!retained(listing) && listing.anchor?.locator) {
+      (seller.heldListingVersions ??= []).push({ locator: listing.anchor.locator, listingId: listing.listingId,
+        version: listing.version, contentHash: listing.contentHash });
+    }
   }
   setJson(LISTING_VERSION_FLOORS_KEY, floors);
   // A deal's verdict was reached with a Listing reader that no longer applies,
@@ -433,7 +450,6 @@ db.transaction(() => {
     const deals = (seller.deals ?? []).map((deal) => ({ ...deal, refsVerified: false, reputationEligible: false }));
     return { ...seller, deals, listings: seller.listings.filter(retained), reputation: deriveSellerReputation(deals, 0, windowEnd) };
   }) });
-  setJson("listing-admission-schema-version", 2);
 }).immediate();
 
 // Old catalog verdicts predate commitment authentication. Clear only derived deal
@@ -765,12 +781,14 @@ export const loadStoredCatalog = (): Catalog => normalizeStoredCatalog(
  * has completed since. `otherNetwork`: the last gate answer an index run saved was "another network", or, on the
  * public network, the list is known to be built from another chain than the configured one. No node is asked.
  */
-export const catalogHold = (): { rebuilding: boolean; otherNetwork: boolean } => {
-  const state = db.prepare("SELECT json_extract(value_json, '$.rebuilding') rebuilding FROM kv_state WHERE key = 'scan-state'")
-    .get() as { rebuilding: number | null } | undefined;
+export const catalogHold = (): { rebuilding: boolean; otherNetwork: boolean; awaitingAdmissionReplay?: boolean } => {
+  const state = db.prepare(`SELECT json_extract(value_json, '$.rebuilding') rebuilding,
+    json_extract(value_json, '$.awaitingAdmissionReplay') upgrading FROM kv_state WHERE key = 'scan-state'`)
+    .get() as { rebuilding: number | null; upgrading: number | null } | undefined;
   const gate = db.prepare("SELECT network FROM scan_runs WHERE network IS NOT NULL ORDER BY id DESC LIMIT 1")
     .get() as { network: ServedNetwork } | undefined;
-  return { rebuilding: state?.rebuilding === 1, otherNetwork: gate?.network === "other" || listFromOtherChain() };
+  return { rebuilding: state?.rebuilding === 1, otherNetwork: gate?.network === "other" || listFromOtherChain(),
+    ...(state?.upgrading === 1 && { awaitingAdmissionReplay: true }) };
 };
 function listFromOtherChain(): boolean {
   if (directoryRig()) return false;
@@ -1117,7 +1135,8 @@ export const publishCatalogChain = db.transaction((catalog: Catalog, state: Scan
     const eligible = successfullyIndexedHashes === undefined ? null : JSON.stringify([...new Set(successfullyIndexedHashes)]);
     pruneCandidates.run(Date.now() - REVOCATION_CANDIDATE_RETENTION_MS, eligible, eligible);
   }
-  saveScanState({ ...state, schemaVersion: SCAN_STATE_SCHEMA_VERSION, rebuilding: undefined, listChainUnknown: undefined });
+  saveScanState({ ...state, schemaVersion: SCAN_STATE_SCHEMA_VERSION, rebuilding: undefined,
+    awaitingAdmissionReplay: undefined, listChainUnknown: undefined });
   saveCatalog(catalog);
   setJson("catalog-chain", { evidenceChain, readySchema: SCAN_STATE_SCHEMA_VERSION });
 });

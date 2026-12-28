@@ -11,7 +11,7 @@ import { readAnchorRecord } from "@/src/catalog/chain";
 import { loadCatalog } from "@/src/catalog/store";
 import { verifyIndexedListing } from "@/src/catalog/indexedListing";
 import { listingTitle, ownerClaim } from "@/src/catalog/listingVerification";
-import { otherNetworkRefusal } from "@/src/catalog/listState";
+import { listNotice, otherNetworkRefusal } from "@/src/catalog/listState";
 
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams;
@@ -22,11 +22,13 @@ export async function GET(req: NextRequest) {
   }
   const refusal = otherNetworkRefusal();
   if (refusal) return refusal;
-  const summary = loadCatalog().sellers
+  const catalog = loadCatalog();
+  const summary = catalog.sellers
     .find((s) => s.primaryClaim === claim)
     ?.listings.find((l) => l.listingId === serviceId);
   if (!summary) {
-    return directoryJson({ found: false, valid: false, error: "listing binding is not indexed" }, { status: 404 });
+    return directoryJson({ found: false, valid: false, error: "listing binding is not indexed", ...listNotice(catalog) },
+      { status: 404, headers: { "cache-control": "no-store" } });
   }
   const address = summary.anchor.locator;
   const anchored = await readAnchorRecord(address);

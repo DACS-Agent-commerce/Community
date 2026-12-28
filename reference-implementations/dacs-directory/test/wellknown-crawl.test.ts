@@ -6,6 +6,7 @@ import { contentHash, sha256Hex } from "../src/catalog/canonical.js";
 import { indexRegistration } from "../src/catalog/indexer.js";
 import { findValidListingRevocation, verifyListing } from "../src/catalog/listingVerification.js";
 import { ingestWellKnownRevocations } from "../src/catalog/reindexCore.js";
+import { clearChainDerivedArtifacts, retainedListingRevocation } from "../src/catalog/store.js";
 import { crawlDomain } from "../src/catalog/wellknown.js";
 import { dids, locator, seeds } from "./fixtures/current-evidence.js";
 
@@ -22,11 +23,12 @@ const marker = signed({ listingId: "pr review", listingVersion: 1, listingConten
 const binding = await findValidListingRevocation([locator(2)], verified, 1, async () => marker);
 assert.ok(binding);
 
-test("the crawler carries a legacy Listing's withdrawal and the Listing ends revoked", async () => {
+for (const missing of [false, true]) test(`legacy Listing ends revoked ${missing ? "without" : "with"} a summary`, async t => {
+  t.after(() => clearChainDerivedArtifacts());
   const domain = "https://legacy.example";
   const raw = JSON.stringify({ indexVersion: "1", generatedAt: 1, seller: dids[1], listings: [{
     listingId: "pr review", version: 1, contentHash: verified.contentHash, anchor: { kind: "storage-program", locator: locator(1) },
-    summary: { title: "PR review", category: "services.other", tags: [] }, status: "revoked", revocation: binding,
+    summary: missing ? undefined : { title: "PR review", category: "services.other", tags: [] }, status: "revoked", revocation: binding,
   }] });
   const crawled = await crawlDomain(domain, { validateUrl: async () => ({} as never), fetchJson: async (url) => {
     const text = url.endsWith("agent.json") ? JSON.stringify({ dacs: { dacsVersion: "1", listings: {
@@ -36,17 +38,23 @@ test("the crawler carries a legacy Listing's withdrawal and the Listing ends rev
   } });
   assert.ok(!("error" in crawled), JSON.stringify(crawled));
   assert.deepEqual(crawled.revocations, [binding]);
-  assert.deepEqual(crawled.incompleteWithdrawalHashes, []);
+  assert.deepEqual(crawled.incompleteWithdrawalHashes, missing ? [verified.contentHash] : []);
+  assert.deepEqual(crawled.activeListingAnchors, []);
 
   const originalFetch = globalThis.fetch;
+  let markerReads = 0;
   const storage: Record<string, unknown> = { [locator(1)]: listing, [locator(2)]: marker };
   globalThis.fetch = async (input) => {
     const at = String(input).split("/").pop() ?? "";
+    if (at === locator(2)) markerReads++;
     return at in storage ? Response.json({ success: true, owner: `0x${dids[1].slice(-64)}`, data: storage[at] })
       : Response.json({ success: false }, { status: 404 });
   };
   try {
+    assert.equal(retainedListingRevocation(verified.contentHash), null);
     await ingestWellKnownRevocations(crawled);
+    assert.equal(markerReads, 1);
+    assert.deepEqual(retainedListingRevocation(verified.contentHash), binding);
     const record = await indexRegistration({ primaryClaim: dids[1], displayName: "seller", listingAnchors: [locator(1)] },
       undefined, async () => { throw new Error("identity unavailable"); });
     assert.deepEqual(record.listings.map((summary) => [summary.listingId, summary.status, summary.revocation]),

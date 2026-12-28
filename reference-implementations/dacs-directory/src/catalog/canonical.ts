@@ -21,4 +21,10 @@ export const canonicalize: typeof sdk.canonicalize = (value) => { assertValidUni
 export const contentHash: typeof sdk.contentHash = (value) => { assertValidUnicode(value); return sdk.contentHash(value); };
 export const sha256Hex: typeof sdk.sha256Hex = (value) => { assertValidUnicode(value); return sdk.sha256Hex(value); };
 export const stripSignature = sdk.stripSignature;
+
+/** Unlike contentHash, include the signature. A different signature also needs a fresh verified read. */
+export function storedValueHash(data: Record<string, unknown>): string | null {
+  try { return sha256Hex(canonicalize(data)); }
+  catch { return null; }
+}
 export const listingAddress: typeof sdk.listingAddress = (...args) => { assertValidUnicode(args); return sdk.listingAddress(...args); };

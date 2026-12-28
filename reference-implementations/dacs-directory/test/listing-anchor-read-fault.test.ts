@@ -11,7 +11,7 @@ import { artifactHash, signedScope } from "../src/catalog/evidenceGraph.js";
 import { indexRegistration } from "../src/catalog/indexer.js";
 import { reindexAll } from "../src/catalog/reindexCore.js";
 import {
-  admitRevocationCandidates, loadCatalog, loadScanState, recordListingRejection, saveRegistrations, saveScanState,
+  admitRevocationCandidates, loadCatalog, loadScanState, loadStoredCatalog, recordListingRejection, saveRegistrations, saveScanState,
 } from "../src/catalog/store.js";
 import type { Registration, SellerRecord } from "../src/catalog/types.js";
 import { dids, locator, maps, seeds, sign, vector } from "./fixtures/current-evidence.js";
@@ -115,6 +115,26 @@ test("an unavailable anchor read keeps the prior Listing, by transient reply kin
     assert.deepEqual(record.listings.map(({ listingId, status }) => ({ listingId, status })),
       [{ listingId: "kept-by-reply-kind", status: "active" }], fault);
   }
+});
+
+test("successive holds collapse duplicate versions without losing distinct evidence", async (t) => {
+  const { anchor } = await anchoredListing("held-once", 7010);
+  const registration = registrationFor([anchor]);
+  const prior = await indexedWhileReadable(t, registration);
+  const { listingId, version, contentHash } = prior.listings[0];
+  const entry = { locator: anchor, listingId, version, contentHash };
+  const distinct = [entry, { ...entry, contentHash: OTHER_BYTES_HASH }, { ...entry, version: 2 },
+    { ...entry, listingId: "another" }];
+  prior.heldListingVersions = [...distinct, entry, entry];
+  faults.set(anchor, "http-502");
+  let record = prior;
+  for (let pass = 0; pass < 3; pass++) {
+    record = await indexRegistration(registration, record, offline);
+    assert.deepEqual(record.heldListingVersions, distinct);
+    assert.equal(record.listings[0].status, "superseded");
+  }
+  faults.clear();
+  assert.equal((await indexRegistration(registration, record, offline)).heldListingVersions, undefined);
 });
 
 test("a kept Listing keeps the time the catalog last read it", async (t) => {
@@ -352,4 +372,44 @@ test("a same-chain tip reset replayed while the anchor read fails does not keep 
   faults.set(anchor, "http-502");
   await reindex();
   assert.deepEqual(publishedIds() ?? [], [], "a Listing the reset chain view no longer stands behind is not kept");
+});
+
+test("only the latest settled whole write can displace an unread copy, which recovers on a verified read", async (t) => {
+  const { anchor, listing } = await anchoredListing("written-during-outage", 7190);
+  const replacement = await anchoredListing("written-during-outage", 7200, 2);
+  // Building the replacement clears mock storage. The first read must still see v1.
+  maps.set(anchor, listing);
+  const write = (id: number, data: unknown) => ({ id, blockNumber: id, type: "storageProgram", status: "confirmed",
+    to: anchor, content: { type: "storageProgram", to: anchor,
+      data: ["storageProgram", { operation: "WRITE_STORAGE", storageAddress: anchor, data }] } });
+  const transfer = (id: number) => ({ id, blockNumber: id });
+  saveRegistrations([registrationFor([anchor])]);
+  faults.clear();
+  serveStorage(t);
+  nodeTransactions = [transfer(5)];
+  const reindex = () => reindexAll({
+    log: () => {}, resolveIdentities: offline, crawlWellKnown: async () => ({ agents: [], errors: [] }),
+  });
+  const record = () => loadStoredCatalog().sellers.find((entry) => entry.primaryClaim === seller)!;
+  const offers = () => record().listings.filter((entry) => entry.status === "active").map((entry) => entry.version);
+  await reindex();
+  assert.deepEqual(offers(), [1]);
+  faults.set(anchor, "http-502");
+  // With two transactions of finality depth, tx 7 is an identical rewrite and tx 8 is still pending.
+  nodeTransactions.unshift(transfer(9), write(8, replacement.listing), write(7, listing), write(6, { other: true }));
+  await reindex();
+  assert.deepEqual(offers(), [1]);
+  nodeTransactions.unshift(transfer(10));
+  await reindex();
+  assert.deepEqual(offers(), []);
+  assert.deepEqual(record().heldListingVersions?.map((held) => held.version), [1]);
+  nodeTransactions.unshift(transfer(13), transfer(12), transfer(11));
+  await reindex();
+  await reindex();
+  assert.deepEqual(offers(), [], "advancing beyond the write must not bring back the old terms");
+  faults.clear();
+  maps.set(anchor, replacement.listing);
+  await reindex();
+  assert.deepEqual(offers(), [2]);
+  assert.equal(record().heldListingVersions, undefined);
 });

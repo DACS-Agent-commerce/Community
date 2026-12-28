@@ -77,11 +77,6 @@
       "count": 1
     }
   },
-  "reference-implementations/dacs-directory/test/index-now.test.ts": {
-    "@typescript-eslint/await-thenable": {
-      "count": 2
-    }
-  },
   "reference-implementations/dacs-directory/test/legacy-listing-hash.test.ts": {
     "@typescript-eslint/no-misused-promises": {
       "count": 1

@@ -91,8 +91,9 @@ export function projectTestnetCatalog(catalog: Catalog): Catalog {
   };
   return {
     ...observed,
-    // heldListingVersions and keptListingFacts are internal restart state and never part of the public projection.
-    sellers: observed.sellers.map(({ heldListingVersions: _held, keptListingFacts: _facts, ...seller }) => ({
+    // Internal restart state is never part of the public projection.
+    sellers: observed.sellers.map(({ heldListingVersions: _held, unlistedListingVersions: _unlisted,
+      crawlListingContentHashes: _hashes, keptListingFacts: _facts, ...seller }) => ({
       ...withoutMetricKeys(seller),
       deals: (seller.deals ?? []).map((deal) => ({
         ...withoutMetricKeys(deal),
