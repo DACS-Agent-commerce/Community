@@ -38,14 +38,14 @@ const listingScope = {
 };
 const listing = {
   ...listingScope,
-  signature: { algorithm: "ed25519", signer: seller, value: Buffer.from(await ed25519Sign(
+  signature: { algorithm: "ed25519", signer: seller, value: Buffer.from(ed25519Sign(
     Buffer.from("dacs-listing:v1:" + contentHash(listingScope)), privateKeyFromSeed(seed))).toString("base64url") },
 };
 
 const second = `stor-${"c".repeat(40)}`;
 const secondScope = { ...listingScope, listingVersion: 2 };
 const secondHash = contentHash(secondScope);
-const secondListing = { ...secondScope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+const secondListing = { ...secondScope, signature: { ...listing.signature, value: Buffer.from(ed25519Sign(
   Buffer.from("dacs-listing:v1:" + secondHash), privateKeyFromSeed(seed))).toString("base64url") } };
 
 /** node2's getNetworkInfo `nodeVersion` for the pinned commit. */
@@ -215,7 +215,7 @@ for (const expired of [false, true]) {
     seedScanState(currentState());
     const scope = expired ? { ...secondScope, validity: { notBefore: 1, notAfter: 2 } } : secondScope;
     const hash = contentHash(scope);
-    const data = { ...scope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+    const data = { ...scope, signature: { ...listing.signature, value: Buffer.from(ed25519Sign(
       Buffer.from("dacs-listing:v1:" + hash), privateKeyFromSeed(seed))).toString("base64url") } };
     const originalFetch = globalThis.fetch;
     let reads = 0;
@@ -269,7 +269,7 @@ test("refresh holds changed crawl-only bytes until a full crawl changes the decl
   seedScanState(currentState());
   const changedScope = { ...secondScope, description: "Different terms" };
   const changedHash = contentHash(changedScope);
-  const changed = { ...changedScope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+  const changed = { ...changedScope, signature: { ...listing.signature, value: Buffer.from(ed25519Sign(
     Buffer.from("dacs-listing:v1:" + changedHash), privateKeyFromSeed(seed))).toString("base64url") } };
   const originalFetch = globalThis.fetch;
   let data = secondListing;
@@ -312,7 +312,7 @@ test("refresh holds changed crawl-only bytes until a full crawl changes the decl
   const verified = await verifyStoredListing(changed, second);
   assert.ok(verified);
   const scope = { listingId: "svc", listingVersion: 2, listingContentHash: changedHash, revokedAt: 1 };
-  const signedMarker = { ...scope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+  const signedMarker = { ...scope, signature: { ...listing.signature, value: Buffer.from(ed25519Sign(
     Buffer.from("dacs-revocation:v1:" + contentHash(scope)), privateKeyFromSeed(seed))).toString("base64url") } };
   const binding = await findValidListingRevocation([marker], verified, 2, async () => signedMarker);
   assert.ok(binding);
@@ -350,7 +350,7 @@ test("an unread unsigned withdrawal holds the crawl-only successor until a full 
   const verified = await verifyStoredListing(secondListing, second);
   assert.ok(verified);
   const scope = { listingId: "svc", listingVersion: 2, listingContentHash: secondHash, revokedAt: 1 };
-  const signedMarker = { ...scope, signature: { ...listing.signature, value: Buffer.from(await ed25519Sign(
+  const signedMarker = { ...scope, signature: { ...listing.signature, value: Buffer.from(ed25519Sign(
     Buffer.from("dacs-revocation:v1:" + contentHash(scope)), privateKeyFromSeed(seed))).toString("base64url") } };
   const binding = await findValidListingRevocation([marker], verified, 2, async () => signedMarker);
   assert.ok(binding);
@@ -687,7 +687,7 @@ async function withdrawnOnEarlierPass(change: Record<string, unknown>): Promise<
   assert.ok(verified);
   const scope = { listingId: "svc", listingVersion: 1, listingContentHash: hash, revokedAt: 1 };
   const signedMarker = { ...scope, signature: { algorithm: "ed25519", signer: seller,
-    value: Buffer.from(await ed25519Sign(Buffer.from("dacs-revocation:v1:" + contentHash(scope)), privateKeyFromSeed(seed))).toString("base64url") } };
+    value: Buffer.from(ed25519Sign(Buffer.from("dacs-revocation:v1:" + contentHash(scope)), privateKeyFromSeed(seed))).toString("base64url") } };
   const revocation = await findValidListingRevocation([marker], verified, 1, async () => signedMarker);
   assert.ok(revocation, "the retained withdrawal is cryptographically verified");
   store.saveCatalog({ catalogVersion: "1", generatedAt: 8, sellers: [{ ...indexed, registeredAt: 1, cci: [cciBadge],

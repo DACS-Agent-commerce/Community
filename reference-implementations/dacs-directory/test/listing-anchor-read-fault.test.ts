@@ -377,6 +377,8 @@ test("a same-chain tip reset replayed while the anchor read fails does not keep 
 test("only the latest settled whole write can displace an unread copy, which recovers on a verified read", async (t) => {
   const { anchor, listing } = await anchoredListing("written-during-outage", 7190);
   const replacement = await anchoredListing("written-during-outage", 7200, 2);
+  // Building the replacement clears mock storage. The first read must still see v1.
+  maps.set(anchor, listing);
   const write = (id: number, data: unknown) => ({ id, blockNumber: id, type: "storageProgram", status: "confirmed",
     to: anchor, content: { type: "storageProgram", to: anchor,
       data: ["storageProgram", { operation: "WRITE_STORAGE", storageAddress: anchor, data }] } });

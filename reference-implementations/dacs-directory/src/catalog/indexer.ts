@@ -331,6 +331,11 @@ export async function indexRegistration(
         ? listingDiagnosticCoordinates(verification.value.scope) : undefined, decision.publicNotice);
     }
     if (decision.action === "hold") {
+      // Only a legacy revocation tombstone can safely lack an anchor. An unread
+      // registration cannot account for earlier offers without their locators.
+      if (prior?.listings.some((listing) => listing.status !== "revoked" && !listing.anchor?.locator)) {
+        throw new Error("Cannot hold a cached Listing without its anchor");
+      }
       holdPriorVersions(anchor);
       // A passing fault says nothing about the anchor: the Listing stays as last observed, unless a held
       // notice or a saved declaration of other bytes already shows it was replaced, or it no longer stands.
