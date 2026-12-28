@@ -597,13 +597,24 @@ export async function scanChain(
 
   let cursor: number | "latest" = "latest";
   let pageSize = 100;
+  // After a reply that was too large, the size doubles again once `growAfter` pages in a row fit.
+  // A grown size that does not hold for that many pages doubles the wait; one that holds resets it.
+  let growAfter = 2;
+  let fits = 0;
+  let grown = false;
   type Transaction = Record<string, unknown> & { id: number };
   const head: Transaction[] = [];
   let unchangedMs = 0;
   while (scanned < maxTxs) {
     let page: unknown[];
     try {
-      ({ rows: page, limit: pageSize } = await transactionPage(cursor, pageSize));
+      const requested = pageSize;
+      ({ rows: page, limit: pageSize } = await transactionPage(cursor, requested));
+      if (pageSize < requested) {
+        if (grown) growAfter = Math.min(64, growAfter * 2);
+        fits = 0;
+        grown = false;
+      }
     } catch (error) {
       scanError = error instanceof Error ? error.message : String(error);
       break;
@@ -683,6 +694,13 @@ export async function scanChain(
       break;
     }
     cursor = lowest - 1;
+    // Pages held back in `head` do not count, so the size never grows inside the finality window.
+    if (++fits >= growAfter) {
+      if (grown) growAfter = 2;
+      grown = pageSize < 100;
+      pageSize = Math.min(100, pageSize * 2);
+      fits = 0;
+    }
   }
 
   let rigCreatesCheckedThrough: number | undefined;

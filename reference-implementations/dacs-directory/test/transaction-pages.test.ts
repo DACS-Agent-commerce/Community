@@ -32,6 +32,71 @@ test("a split first page preserves a quiet tip and consumes each transaction onc
   assert.deepEqual(calls.filter(p => p.limit === 1).map(p => p.start), ["latest", 3, 2, 1]);
 });
 
+/** Reads the whole history; every transaction must be in exactly one reply that fits. */
+async function fullRead(t: TestContext, sizes: number[]) {
+  const calls = history(t, sizes);
+  const result = await scanChain(null, { maxTxs: 100_000, now: 1_000_000, tipObservation: { id: sizes.length, since: 0 } });
+  assert.equal(result.scanError, undefined);
+  assert.equal(result.complete, true);
+  assert.equal(result.highestTxId, sizes.length);
+  assert.equal(result.txsScanned, sizes.length);
+  // A retry repeats the start; the last request at each start is the one that fit.
+  const read = calls.filter((p, i) => p.start !== calls[i + 1]?.start);
+  let next = sizes.length;
+  for (const page of read) {
+    assert.equal(page.start === "latest" ? sizes.length : page.start, next, "pages follow each other without a gap or an overlap");
+    next -= page.limit;
+  }
+  assert.ok(next <= 0);
+  return { calls, read, tooLarge: calls.length - read.length };
+}
+const dense = (sizes: number[], from: number, count: number) => sizes.fill(150_000, from, from + count);
+
+test("the page size recovers after one dense stretch in a long history", async t => {
+  const { calls, read } = await fullRead(t, dense(Array(20_000).fill(0), 19_900, 12));
+  assert.ok(read.some(p => p.limit < 10), "the dense stretch needs small pages");
+  assert.ok(read.slice(-150).every(p => p.limit === 100), "the rest is read in full pages");
+  assert.ok(calls.length < 250, `${calls.length} reads for 200 full pages`);
+});
+
+test("the page size recovers after each of several dense stretches", async t => {
+  const sizes: number[] = Array(20_000).fill(0);
+  for (const from of [3_000, 7_000, 11_000, 15_000, 19_000]) dense(sizes, from, 12);
+  const { calls, read } = await fullRead(t, sizes);
+  for (const from of [3_000, 7_000, 11_000, 15_000, 19_000]) {
+    assert.ok(read.some(p => p.limit === 100 && Number(p.start) < from && Number(p.start) > from - 1_500), `full pages below ${from}`);
+  }
+  assert.ok(calls.length < 350, `${calls.length} reads for 200 full pages`);
+});
+
+test("a history that stays dense is not probed at every turn", async t => {
+  const { read, tooLarge } = await fullRead(t, dense(Array(3_000).fill(0), 0, 3_000));
+  assert.ok(tooLarge < read.length / 20, `${tooLarge} replies too large for ${read.length} pages`);
+});
+
+test("the page size does not grow inside a split finality window", async t => {
+  const before = process.env.DACS_SCAN_FINALITY_DEPTH;
+  process.env.DACS_SCAN_FINALITY_DEPTH = "99";
+  t.after(() => {
+    if (before === undefined) delete process.env.DACS_SCAN_FINALITY_DEPTH;
+    else process.env.DACS_SCAN_FINALITY_DEPTH = before;
+  });
+  const { read } = await fullRead(t, dense(Array(1_000).fill(0), 990, 10));
+  assert.ok(read.filter(p => p.start === "latest" || p.start > 901).every(p => p.limit === 6));
+  assert.equal(read.at(-1)?.limit, 100);
+});
+
+test("a recovered page size still stops at a transaction larger than the limit", async t => {
+  const sizes = dense(Array(5_000).fill(0), 4_900, 12);
+  sizes[999] = MAX_STORAGE_RESPONSE_BYTES;
+  const calls = history(t, sizes);
+  const scan = await scanChain(null);
+  assert.equal(scan.complete, false);
+  assert.match(scan.scanError ?? "", /byte ceiling/);
+  assert.deepEqual(calls.at(-1), { start: 1_000, limit: 1 });
+  assert.equal(calls.some(p => Number(p.start) < 1_000), false);
+});
+
 test("backfill shrinks the identical range without charging failed reads to its budget", async t => {
   const calls = history(t, [0, 0, 550_000, 550_000]);
   const result = await scanConsensusAnchorBackfill(targets, { cursor: 4, maxTxs: 2 });

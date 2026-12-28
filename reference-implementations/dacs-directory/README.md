@@ -432,7 +432,8 @@ current SDK seller runtime.
    starting point fails the pass. An ordinary page failure ends the scan. The next pass starts
    that read from the beginning.
    When a transaction reply exceeds 1 MiB, the scan and anchor backfill halve the page size and
-   retry from the same cursor. The reader never skips a row.
+   retry from the same cursor. The reader never skips a row. After several pages in a row that fit,
+   the scan doubles the page size again, up to 100, and waits longer after each try that fails.
    When the backfill's time runs out, it keeps the pages it finished and resumes after them next time.
    An ordinary pass counts only new transactions, so it goes on working when history is longer than
    `DACS_SCAN_MAX_TXS` (84,999 transactions were counted on 2026-12-22, against a default of 100,000).
