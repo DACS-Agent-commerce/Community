@@ -135,7 +135,8 @@ test("a node that is behind the published position leaves the saved progress in 
   assert.match(await failedRun(options), /it may only be behind/);
   assert.deepEqual(progress(), saved);
   node.history = full;
-  assert.deepEqual((await blocksRead()).slice(1), blocks(LIMIT + 6, LIMIT + 6), "the caught-up node continues from it");
+  assert.deepEqual(await blocksRead(), [blockOf(LIMIT + 5), blockOf(LIMIT + 6), blockOf(LIMIT + 5)],
+    "the caught-up node checks the saved block before continuing and again before publishing");
 });
 
 test("progress is not used in a run that could not read the newest transaction", async () => {
@@ -196,15 +197,23 @@ test("a CREATE its block did not list at first gets its second look before any n
   assert.deepEqual(listedIds(), ["late-confirmed"]);
 });
 
-test("a CREATE not listed at its second look is settled and not read again", async () => {
-  node.history.create(historyListing("never"));
+test("a CREATE omitted twice stays held outside the overlap until confirmed", async () => {
+  const { address } = node.history.create(historyListing("late"));
   node.history.creates(4);
   node.history.transfers(2);
   node.history.blockReplies.set(blockOf(1), unlisted(1));
   await anyRun(options);
   assert.ok((await blocksRead()).includes(blockOf(1)), "the second look");
-  assert.ok(!(await blocksRead()).includes(blockOf(1)), "nothing more is owed");
   assert.deepEqual(listedIds(), []);
+  assert.equal(store.loadScanState().rigListingCreates?.[address], undefined);
+  assert.match((await shown()).page, /1 Listing CREATE .*held/);
+  node.history.blockReplies.clear();
+  assert.ok((await blocksRead()).includes(blockOf(1)), "the third look must reach behind the overlap");
+  assert.deepEqual(listedIds(), ["late"]);
+  assert.ok(store.loadScanState().rigListingCreates?.[address]);
+  assert.deepEqual(store.loadScanState().rigCreatesOwed, []);
+  assert.doesNotMatch((await shown()).page, /Listing CREATE .*held/);
+  assert.ok(!(await blocksRead()).includes(blockOf(1)), "nothing more is owed after inclusion");
 });
 
 test("a CREATE whose block the node does not have stops the run and is not settled", async () => {
@@ -224,10 +233,68 @@ test("300 CREATEs never listed and 300 good ones reach the tip in four runs", as
   node.history.create(historyListing("last"));
   node.history.transfers(2);
   let runs = 1;
-  // 256 first looks; 256 second looks; 44 first looks and 212 good ones; 44 second looks and the last 88.
+  // Persistent omissions must leave room for new checks within the same four passes.
   while (runs < 10 && await anyRun(options).then(() => false, () => true)) runs++;
   assert.equal(runs, 4);
   assert.equal(store.loadScanState().lastSeenTxId, 600);
   assert.equal(Object.keys(store.loadScanState().rigListingCreates ?? {}).length, 300);
   assert.deepEqual(listedIds(), ["last"]);
+  assert.equal(store.loadScanState().rigCreatesOwed?.length, 300);
+  node.history.blockReplies.delete(blockOf(300));
+  for (let pass = 0; pass < 10 && store.loadScanState().rigCreatesOwed?.length === 300; pass++) {
+    const reads = await blocksRead();
+    assert.ok(reads.length <= 32 + 2, "bounded retry batch plus the two saved block checks");
+  }
+  assert.equal(store.loadScanState().rigCreatesOwed?.length, 299, "even the last omission gets another turn");
+});
+
+test("a reset during catch-up saves no provisional CREATE checks", async () => {
+  node.history.creates(2 * LIMIT + 1);
+  node.history.transfers(2);
+  assert.match(await failedRun(options), catchingUp);
+  const saved = blockOf(LIMIT);
+  let reads = 0;
+  node.history.blockReplies.set(saved, () => ++reads === 1
+    ? node.history.confirmedBlock(LIMIT) : node.history.confirmedBlock(LIMIT, { hash: "f".repeat(64) }));
+  assert.match(await failedRun(options), /another hash/);
+  assert.equal(progress(), undefined);
+  assert.deepEqual(listedIds(), []);
+  assert.equal((await shown()).state, "network-reset");
+});
+
+test("a restore above a partial upgrade replay is noticed at the published block", async () => {
+  node.history.creates(LIMIT + 10);
+  node.history.create(historyListing("replaced"));
+  node.history.transfers(2);
+  assert.match(await failedRun(options), catchingUp);
+  await anyRun(options);
+  assert.deepEqual(listedIds(), ["replaced"]);
+  const published = store.loadScanState().chainBlock!.number;
+  db.exec("UPDATE kv_state SET value_json = json_remove(value_json, '$.rigCreateRetries') WHERE key = 'scan-state'");
+  assert.match(await failedRun(options), catchingUp);
+  assert.equal(progress()?.block.number, blockOf(LIMIT), "the upgrade replay stopped below the published block");
+  assert.ok(published > blockOf(LIMIT));
+  assert.equal(store.loadScanState().chainBlock?.number, published);
+
+  // The block of the partial checks, block 1 and the newest transaction stay the same.
+  node.history.blockReplies.set(published, () =>
+    node.history.confirmedBlock(published - blockOf(0), { hash: "f".repeat(64) }));
+  assert.match(await failedRun(options), catchingUp, "the checks start again");
+  assert.deepEqual(listedIds(), []);
+  assert.equal((await shown()).state, "network-reset");
+  await anyRun(options);
+  assert.equal(store.loadScanState().chainBlock?.hash, "f".repeat(64));
+});
+
+test("a rig index from before persistent retries recovers a forgotten CREATE once", async () => {
+  node.history.create(historyListing("forgotten"));
+  node.history.creates(4);
+  node.history.transfers(2);
+  node.history.blockReplies.set(blockOf(1), unlisted(1));
+  await anyRun(options);
+  db.exec("UPDATE kv_state SET value_json = json_remove(value_json, '$.rigCreatesOwed', '$.rigCreateRetries') WHERE key = 'scan-state'");
+  node.history.blockReplies.clear();
+  assert.ok((await blocksRead()).includes(blockOf(1)));
+  assert.deepEqual(listedIds(), ["forgotten"]);
+  assert.ok(!(await blocksRead()).includes(blockOf(1)));
 });

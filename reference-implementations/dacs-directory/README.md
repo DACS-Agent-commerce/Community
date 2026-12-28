@@ -412,8 +412,10 @@ current SDK seller runtime.
    A known replacement is rechecked, then atomically clears foreign catalog, discoveries,
    artifacts, rejections and retained revocations, resets progress and binds the target chain.
    A position is saved together with the number and hash of the block it rests on and the hash of
-   block 1. Reindex and index-now read that block again before they change anything. Another hash
-   means that the network was reset, even when the node serves the same chain identity. So does a
+   block 1. Reindex and index-now check the saved block on entry and again before publication
+   or a partial save. When a rig's saved CREATE checks end below the published position, the blocks of
+   both are checked until a complete pass replaces them. A newer transaction must name a later block or be listed in that same saved
+   block. Another hash means a reset even when chain identity and tip are unchanged. So does a
    missing block when block 1 has another hash or the newest transaction is already past that block,
    and so does a newest transaction far below the position in two passes. A node that is only behind,
    or a block that cannot be read, fails the pass and clears nothing.
@@ -421,12 +423,17 @@ current SDK seller runtime.
    first transaction. The list returns with the next complete pass, never half read. After a reset on
    the same chain identity the earlier catalog stays stored for the writers only, so verified
    withdrawals keep holding.
-   An index saved without such a block reads history once from the start. The earlier list stays
-   public unless the upgrade changes Listing admission rules. In that case the Directory withholds
+   An index saved without such a block reads history once from the start. During this upgrade the
+   earlier list stays public unless Listing admission rules change. In that case the Directory withholds
    active chain Listings and cached deal verdicts until a full pass succeeds. Pages and APIs explain
    the first full read, including after a failed attempt or restart.
-   An empty page of transactions before the start of the scan fails the pass. A failed page is not
-   asked for again, so the next pass starts that read from the beginning.
+   A chain with no known transactions can finish at cursor zero when both the newest-transaction
+   read and the first history page are empty. Any other empty page before the scan reaches its
+   starting point fails the pass. An ordinary page failure ends the scan. The next pass starts
+   that read from the beginning.
+   When a transaction reply exceeds 1 MiB, the scan and anchor backfill halve the page size and
+   retry from the same cursor. The reader never skips a row.
+   When the backfill's time runs out, it keeps the pages it finished and resumes after them next time.
    An ordinary pass counts only new transactions, so it goes on working when history is longer than
    `DACS_SCAN_MAX_TXS` (84,999 transactions were counted on 2026-12-22, against a default of 100,000).
    A pass that must read all history publishes nothing then, and every retry fails the same way until

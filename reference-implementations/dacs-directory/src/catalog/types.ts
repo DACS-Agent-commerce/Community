@@ -338,6 +338,8 @@ export interface SavedBlock { number: number; hash: string; firstHash: string }
 
 /** A rig Listing CREATE to look up in its block. */
 export interface RigCreateCheck {
+  /** Two or more reads have omitted this CREATE. Retry in rotation. */
+  retry?: true;
   txId: number;
   locator: string;
   blockNumber: number;
@@ -347,7 +349,7 @@ export interface RigCreateCheck {
 
 /**
  * Every rig Listing CREATE up to `throughTxId` had its block read. `creates` holds the fingerprints found.
- * `owed` lists, oldest first, the CREATEs their blocks did not list at first: the next run looks once more.
+ * `owed` keeps omitted CREATEs until inclusion, with repeated misses in a rotating queue.
  */
 export interface RigCreateChecks { throughTxId: number; creates?: Record<string, string>; owed?: RigCreateCheck[] }
 
@@ -396,7 +398,9 @@ export interface ScanState {
   listings: Record<string, string>;
   /** Settled rig Listing CREATE fingerprints by native locator. */
   rigListingCreates?: Record<string, string>;
-  /** Rig Listing CREATEs up to `lastSeenTxId` that the next run looks up once more (`RigCreateChecks.owed`). */
+  /** This rig scan retained CREATEs even after their second omission. */
+  rigCreateRetries?: true;
+  /** Rig Listing CREATEs up to `lastSeenTxId` still waiting for proof. */
   rigCreatesOwed?: RigCreateCheck[];
   /**
    * CREATE checks saved by a run that stopped before the tip, with the block they rest on. A replay goes on

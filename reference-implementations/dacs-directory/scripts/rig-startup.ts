@@ -3,8 +3,8 @@ import { catalogNodeDeployment } from "../src/catalog/listingFinality.js";
 import { directoryRig } from "../src/catalog/rig.js";
 import { ensureDataNetwork } from "../src/catalog/dataNetwork.js";
 
-export async function checkRigNode() {
-  const served = await catalogNodeDeployment(AbortSignal.timeout(30_000));
+export async function checkRigNode(timeoutMs = 30_000) {
+  const served = await catalogNodeDeployment(AbortSignal.timeout(timeoutMs));
   if (!served.ok) throw new Error(served.reason);
 }
 

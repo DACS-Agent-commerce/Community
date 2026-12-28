@@ -39,18 +39,25 @@ export async function POST(req: NextRequest) {
         { status: 409 });
     }
     const newest = await readChainTip().catch(() => null);
-    const verdict = state.chainBlock ? await checkSavedBlock(state.chainBlock, newest, served.firstBlockHash) : null;
-    if (verdict?.kind === "unknown") {
-      return directoryJson({ error: `catalog not updated: ${verdict.reason}` }, { status: 503 });
-    }
-    if (verdict?.kind === "reset") {
-      const unchanged = await servedChainUnchanged(served.chainIdentity);
-      if (!unchanged.ok) {
-        return directoryJson({ error: `catalog not updated: ${unchanged.cause}` }, { status: unchanged.status });
+    const checkHistory = async (beforePublish: boolean) => {
+      const verdict = state.chainBlock && await checkSavedBlock(state.chainBlock, newest, served.firstBlockHash);
+      if (beforePublish || verdict?.kind === "reset") {
+        const unchanged = await servedChainUnchanged(served.chainIdentity);
+        if (!unchanged.ok) {
+          return directoryJson({ error: `catalog not updated: ${unchanged.cause}` }, { status: unchanged.status });
+        }
       }
-      resetCatalogChain(served.chainIdentity, false, newest?.id ?? null);
-      return directoryJson({ error: `catalog not updated: ${NETWORK_RESET_MESSAGE} Run a full reindex.` }, { status: 409 });
-    }
+      if (verdict?.kind === "unknown") {
+        return directoryJson({ error: `catalog not updated: ${verdict.reason}` }, { status: 503 });
+      }
+      if (verdict?.kind === "reset") {
+        revertChainReadWindow();
+        resetCatalogChain(served.chainIdentity, false, beforePublish ? null : newest?.id ?? null);
+        return directoryJson({ error: `catalog not updated: ${NETWORK_RESET_MESSAGE} Run a full reindex.` }, { status: 409 });
+      }
+    };
+    const refusal = await checkHistory(false);
+    if (refusal) return refusal;
     const catalog = loadStoredCatalog();
     const prior = catalog.sellers.find((s) => s.primaryClaim === claim);
     invalidateCatalogChain(served.chainIdentity);
@@ -59,10 +66,8 @@ export async function POST(req: NextRequest) {
       const working = { ...reg, listingAnchors: [...reg.listingAnchors], ownerSigned: await ownerSignedRegistration(reg) };
       mergeRefreshListingAnchors(working, state.listings, prior);
       const record = await indexRegistration(working, prior);
-      const unchanged = await servedChainUnchanged(served.chainIdentity);
-      if (!unchanged.ok) {
-        return directoryJson({ error: `catalog not updated: ${unchanged.cause}` }, { status: unchanged.status });
-      }
+      const changed = await checkHistory(true);
+      if (changed) return changed;
       const i = catalog.sellers.findIndex((s) => s.primaryClaim === claim);
       if (i >= 0) catalog.sellers[i] = record;
       else catalog.sellers.push(record);

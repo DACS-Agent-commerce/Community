@@ -46,9 +46,9 @@ test("an ordinary run reads the saved block and the new block and publishes the 
     await run();
     return node.history.blockReads.filter((number) => number !== 1);
   };
-  assert.deepEqual(await added(), [savedBlock], "a run without new transactions");
+  assert.deepEqual(await added(), [savedBlock, savedBlock], "a run without new transactions");
   node.history.transfers(3);
-  assert.deepEqual(await added(), [savedBlock, CreateHistory.blockOf(8)], "a run with new transactions");
+  assert.deepEqual(await added(), [savedBlock, CreateHistory.blockOf(8), savedBlock], "a run with new transactions");
   assert.deepEqual(published(), before);
   assert.equal(lastRunStart(), 3);
 });
@@ -94,7 +94,7 @@ test("every read of the check has a deadline", async (t) => {
     return answer(input, init);
   });
   await run({ nodeDeployment: standInGate });
-  assert.equal(deadlines.length, 2);
+  assert.equal(deadlines.length, 3, "the saved block, the new block and the saved block again before publishing");
   assert.ok(deadlines.every((signal) => signal instanceof AbortSignal));
 });
 
@@ -419,8 +419,8 @@ test("on the public network the position moves to a newer transaction that the s
   node.history.blockReads = [];
   await run();
   assert.deepEqual(positionAndBlock(), { position: 6, block });
-  assert.deepEqual(node.history.blockReads.filter((number) => number !== 1), [savedBlock, savedBlock],
-    "the block is read for its check and again for the newer transaction");
+  assert.deepEqual(node.history.blockReads.filter((number) => number !== 1), [savedBlock, savedBlock, savedBlock],
+    "the saved block is checked at both gates and must list the newer transaction");
   assert.deepEqual(listedIds(), ["old"]);
 });
 
@@ -432,34 +432,41 @@ test("a public run without new transactions completes when the saved block leave
   node.history.blockReads = [];
   await run();
   assert.deepEqual(positionAndBlock(), before);
-  assert.deepEqual(node.history.blockReads.filter((number) => number !== 1), [savedBlock], "the block is read once, for its check");
+  assert.deepEqual(node.history.blockReads.filter((number) => number !== 1), [savedBlock, savedBlock], "the saved block is checked at both gates");
   assert.deepEqual(listedIds(), ["old"]);
 });
 
-test("in private mode the position moves to newer transactions that the saved block or a lower one leaves out", () => {
+test("private mode refuses newer transactions omitted from the saved block or placed below it", () => {
   const env: NodeJS.ProcessEnv = { ...process.env, DACS_DIRECTORY_NETWORK: "rig", DACS_DIRECTORY_RIG_PROFILE: "/fixture",
     DACS_DIRECTORY_HOST: "127.0.0.1", PORT: "8788", NEXT_PUBLIC_DIRECTORY_URL: "http://127.0.0.1:8788",
     DACS_DIRECTORY_DATA: mkdtempSync(join(isolatedDataDir, "private-")) };
   for (const name of ["DEMOS_CHAIN_IDENTITY", "DEMOS_RPC", "NEXT_PUBLIC_DEMOS_RPC", "NODE_TEST_CONTEXT"]) delete env[name];
   const child = spawnSync(process.execPath, ["--experimental-test-module-mocks", "--import", "tsx", "--input-type=module", "-e", `
     await import("./test/rig/mock-profile.ts");
-    const { node, run, standInGate, store } = await import("./test/fixtures/indexed-network.ts");
+    const { failedRun, node, run, standInGate, store } = await import("./test/fixtures/indexed-network.ts");
     const saved = [];
     node.history.transfers(6);
     node.history.rows[4].blockNumber = 1004;
     node.history.rows[5].blockNumber = 1003;
     for (let made = 0; made < 3; made++) {
       node.history.blockReads = [];
-      await run({ nodeDeployment: standInGate });
+      const options = { nodeDeployment: standInGate };
+      let reason = null;
+      if (made) reason = await failedRun(options);
+      else await run(options);
       const { lastSeenTxId: position, chainBlock: block } = store.loadScanState();
-      saved.push({ position, block, reads: node.history.blockReads.filter((number) => number !== 1) });
+      saved.push({ position, block, reason, reads: node.history.blockReads.filter((number) => number !== 1) });
       node.history.transfers(1);
     }
     console.log(JSON.stringify({ saved, block: { number: 1004, hash: node.history.blockHash(1004), firstHash: node.history.blockHash(1) } }));`],
   { encoding: "utf8", env, cwd: new URL("..", import.meta.url).pathname });
   assert.equal(child.status, 0, child.stderr);
   const { saved, block } = JSON.parse(child.stdout);
-  assert.deepEqual(saved, [4, 5, 6].map((position) => ({ position, block, reads: [1004] })));
+  assert.deepEqual(saved, [
+    { position: 4, block, reason: null, reads: [1004] },
+    { position: 4, block, reason: "block 1004 does not list transaction 5", reads: [1004, 1004] },
+    { position: 4, block, reason: "transaction 6 is in block 1003, below the saved block 1004", reads: [1004] },
+  ]);
 });
 
 test("on the public network a new block is saved only when it lists the position's transaction", async () => {
@@ -684,8 +691,46 @@ for (const [name, start] of [
   });
 }
 
-test("a network without any transaction is not a complete history", async () => {
+test("an empty page without an independent empty tip is not a complete history", async () => {
   emptyIndex();
+  node.history.historyReply = ({ limit }) => limit === 1 ? Response.json({ result: 200, response: null }) : undefined;
   assert.match(await failedRun(), /newest transaction|empty page/);
   assert.deepEqual(db.prepare("SELECT status FROM scan_runs").all(), [{ status: "failed" }]);
 });
+
+test("an empty chain finishes at block one, then discovers its first Listing", async () => {
+  emptyIndex();
+  assert.deepEqual(await run(), { sellers: 0, newTxs: 0, cursor: 0 });
+  assert.equal(store.loadScanState().chainBlock?.number, 1);
+  assert.equal(store.loadCatalogChain()?.readySchema, SCAN_STATE_SCHEMA_VERSION);
+  assert.deepEqual(db.prepare("SELECT status FROM scan_runs").all(), [{ status: "complete" }]);
+  assert.equal((await shown()).state, "in-sync");
+  node.history.create(historyListing("first"));
+  node.history.transfers(2);
+  await run();
+  assert.deepEqual(listedIds(), ["first"]);
+  node.history.historyReply = emptyPage;
+  assert.match(await failedRun(), /empty page/);
+  assert.equal(store.loadScanState().lastSeenTxId, 1);
+});
+
+for (const writer of ["full scan", "index-now"]) {
+  test(writer + " detects a reset after admission even when identity and tip stay fixed", async () => {
+    await indexedRegistration();
+    const before = store.loadStoredCatalog();
+    let reads = 0;
+    node.history.blockReplies.set(savedBlock, () => ++reads === 1
+      ? node.history.confirmedBlock(5) : node.history.confirmedBlock(5, { hash: "f".repeat(64) }));
+    if (writer === "full scan") assert.match(await failedRun(), /block .*another hash/);
+    else assert.equal((await askIndexNow()).status, 409);
+    assert.equal(reads, 2);
+    assert.deepEqual(store.loadStoredCatalog(), before);
+    assert.deepEqual(listedIds(), []);
+    assert.equal((await shown()).state, "network-reset");
+    assert.equal(store.loadScanState().lastSeenTxId, 0);
+    assert.equal(store.loadCatalogChain()?.readySchema, null);
+    node.history.blockReplies.clear();
+    await run();
+    assert.deepEqual(listedIds(), ["old"]);
+  });
+}

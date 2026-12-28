@@ -39,15 +39,24 @@ const transactions = [
 
 let blockReads = 0;
 let emptyPages = false;
+let rowsPerPage = 100;
+/** The transaction page start or the block number that gets no answer before the caller's deadline. */
+let silent: number | undefined;
+const noAnswer = (signal: AbortSignal) => new Promise<Response>((_resolve, reject) => {
+  // The deadline's own timer does not keep the process alive.
+  const alive = setInterval(() => {}, 1_000);
+  signal.addEventListener("abort", () => { clearInterval(alive); reject(signal.reason); });
+});
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   if (!init?.body && new URL(String(input)).pathname === `/storage-program/${locator}`) {
     return Response.json({ success: true, owner: `0x${"1".repeat(64)}`, programName: "dacs5:bundle:job-sr2-test", data: bundle });
   }
   const call = JSON.parse(String(init?.body)).params?.[0];
+  if (silent !== undefined && silent === (call?.data?.start ?? call?.data?.blockNumber)) return noAnswer(init!.signal!);
   if (call?.message === "getTransactions") {
     const start = call.data?.start;
-    const limit = call.data?.limit ?? 100;
+    const limit = Math.min(rowsPerPage, call.data?.limit ?? 100);
     const page = emptyPages ? [] : transactions.filter((tx) => start === "latest" || tx.id <= start).slice(0, limit);
     return Response.json({ result: 200, response: page });
   }
@@ -107,6 +116,24 @@ test("SR-2 historical scanning does not end at an empty page and resumes at the 
   const resumed = await scanConsensusAnchorBackfill(targets, { cursor: cut.nextCursor, budgetMs: 5_000 });
   assert.equal(resumed.complete, true, "history ends at its first transaction");
   assert.equal(resumed.observations.length, 1);
+});
+
+test("SR-2 historical scanning keeps what it finished when its time runs out, and passes no unread write", async () => {
+  const targets = new Map([[locator, contentHash(bundle)]]);
+  rowsPerPage = 1;
+  try {
+    silent = 30;
+    const unread = await scanConsensusAnchorBackfill(targets, { cursor: 10, budgetMs: 1_000 });
+    assert.deepEqual(unread, { observations: [], txsScanned: 1, nextCursor: 9, complete: false },
+      "the write in transaction 8 is looked at again, because its block was not read");
+    silent = 7;
+    const cut = await scanConsensusAnchorBackfill(targets, { cursor: unread.nextCursor, budgetMs: 1_000 });
+    assert.deepEqual(cut, { observations: [{ locator, contentHash: contentHash(bundle), anchorTime: 1_785_920_618_000 }],
+      txsScanned: 1, nextCursor: 7, complete: false });
+  } finally {
+    silent = undefined;
+    rowsPerPage = 100;
+  }
 });
 
 test("stored anchor time is hash-bound and retains the earliest consensus observation", () => {

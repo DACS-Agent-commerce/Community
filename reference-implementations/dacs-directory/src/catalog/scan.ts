@@ -35,10 +35,10 @@ import {
 import type { BundleBinding, RegisteredDeal, RigCreateCheck, RigCreateChecks } from "./types.js";
 import { contentHash, storedValueHash } from "./canonical.js";
 import { deriveStorageAddress } from "./chain.js";
-import { finalityRule, isTipId, observeTip, settledTip, type TipObservation } from "./scanFinality.js";
+import { finalityRule, isTipId, MAX_FINALITY_WINDOW, observeTip, settledTip, type TipObservation } from "./scanFinality.js";
 
 const RPC = demosRpc();
-/** Maximum distinct blocks read per scan pass to verify rig Listing CREATE inclusion. Owed second looks come first. */
+/** Maximum distinct blocks read per scan pass to verify rig Listing CREATE inclusion. Includes repeated checks. */
 export const MAX_RIG_CREATE_BLOCK_READS = 256;
 const BLOCK_READ_TIMEOUT_MS = 15_000;
 const nonNegativeInt = (value: unknown, fallback: number): number => {
@@ -58,7 +58,7 @@ export interface ScannedArtifacts {
    * window: every Listing CREATE up to this transaction had its block read, in this run or an earlier one.
    */
   rigCreatesCheckedThrough?: number;
-  /** Rig Listing CREATEs the next run looks up once more (`RigCreateChecks.owed`). */
+  /** Rig Listing CREATEs still waiting for inclusion. */
   rigCreatesOwed?: RigCreateCheck[];
   /**
    * The newest settled transaction this scan's position covers, its hash and the block it names (each null when
@@ -271,6 +271,23 @@ async function nodeCall(message: string, data: Record<string, unknown>, timeoutM
   return json.response;
 }
 
+// A smaller request starts at exactly the same transaction, with the same
+// response ceiling and the time left on the original deadline.
+async function transactionPage(start: number | "latest", limit: number, deadline = Date.now() + 30_000) {
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("transaction page read timed out");
+    try {
+      const rows = await nodeCall("getTransactions", { start, limit }, remaining);
+      if (!Array.isArray(rows)) throw new Error("invalid transaction page");
+      return { rows: rows as unknown[], limit };
+    } catch (error) {
+      if (!(error instanceof StorageResponseTooLarge) || limit === 1) throw error;
+      limit = Math.floor(limit / 2);
+    }
+  }
+}
+
 /**
  * A revocation marker named by a confirmed CREATE whose storage read failed. The address is
  * derived from the sender, name, nonce and salt, so the sender is the program's owner; the
@@ -481,19 +498,25 @@ export async function scanConsensusAnchorBackfill(
   let nextCursor: number | undefined = opts.cursor;
   let scanned = 0;
   let complete = false;
-  const candidates: StorageWriteCandidate[] = [];
+  const observations: ConsensusAnchorObservation[] = [];
+  let pageSize = 100;
   while (scanned < maxTxs && Date.now() < deadline) {
-    const limit = Math.min(100, maxTxs - scanned);
-    const remaining = Math.max(1_000, deadline - Date.now());
-    const page = ((await nodeCall("getTransactions", { start: cursor, limit }, remaining)) ?? []) as unknown[];
-    // As in the scan, an empty page is no end of history: the next run resumes at this cursor.
+    const requested = Math.min(pageSize, maxTxs - scanned);
+    let page: unknown[];
+    try {
+      ({ rows: page, limit: pageSize } = await transactionPage(cursor, requested, deadline));
+      const candidates = page.map((tx) => storageWriteCandidate(tx)).filter((candidate) => candidate !== null);
+      observations.push(...await resolveConsensusAnchors(candidates, targets, deadline));
+    } catch (error) {
+      // Out of time in a later page: keep the pages finished before it. The next run resumes at this one.
+      const outOfTime = Date.now() >= deadline || (error instanceof Error && error.name === "TimeoutError");
+      if (scanned > 0 && outOfTime) break;
+      throw error;
+    }
+    // Backfill has no independent empty tip. Resume at this cursor next time.
     if (page.length === 0) break;
     const ids = page.map((tx) => objectValue(tx)?.id)
       .filter((id): id is number => Number.isSafeInteger(id) && Number(id) >= 0);
-    for (const tx of page) {
-      const candidate = storageWriteCandidate(tx);
-      if (candidate && targets.get(candidate.locator) === candidate.contentHash) candidates.push(candidate);
-    }
     scanned += page.length;
     if (ids.length === 0) throw new Error("anchor backfill page contained no valid transaction ids");
     const lowest = Math.min(...ids);
@@ -501,12 +524,11 @@ export async function scanConsensusAnchorBackfill(
     nextCursor = lowest - 1;
     cursor = nextCursor;
   }
-  const observations = await resolveConsensusAnchors(candidates, targets, deadline);
   return { observations, txsScanned: scanned, nextCursor, complete };
 }
 
 /** The node's newest transaction: its id, and its block when the node names one. */
-export interface ChainTip { id: number; blockNumber: number | null }
+export interface ChainTip { id: number; blockNumber: number | null; empty?: true }
 
 const validHash = (value: unknown): string | null =>
   typeof value === "string" && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : null;
@@ -518,9 +540,10 @@ export async function readTransactionPlace(txId: number): Promise<{ hash: string
   return row?.id === txId ? { hash: validHash(row.hash), blockNumber: row.blockNumber } : null;
 }
 
-/** Read the node's newest transaction without advancing scan state; throws when the node names none. */
+/** Only an explicit empty array can corroborate an empty initial scan. */
 export async function readChainTip(): Promise<ChainTip> {
-  const page = ((await nodeCall("getTransactions", { start: "latest", limit: 1 })) ?? []) as unknown[];
+  const { rows: page } = await transactionPage("latest", 1);
+  if (!page.length) return { id: 0, blockNumber: null, empty: true };
   const newest = objectValue(page[0]);
   if (!newest || !isTipId(newest.id)) throw new Error("node returned no valid transaction tip");
   return { id: newest.id, blockNumber: isTipId(newest.blockNumber) ? newest.blockNumber : null };
@@ -537,6 +560,8 @@ export async function scanChain(
   opts: {
     maxTxs?: number;
     sinceTxId?: number;
+    /** An independent empty newest-page read, with no known history to contradict it. */
+    emptyTip?: boolean;
     retryLocators?: string[];
     knownPrograms?: ReadonlyMap<string, string | null>;
     /** Rig Listing CREATEs whose blocks earlier runs read; ignored outside rig mode. */
@@ -571,38 +596,57 @@ export async function scanChain(
   let settled = Math.max(0, since - rule.depth);
 
   let cursor: number | "latest" = "latest";
-  const PAGE = 100;
+  let pageSize = 100;
+  type Transaction = Record<string, unknown> & { id: number };
+  const head: Transaction[] = [];
+  let unchangedMs = 0;
   while (scanned < maxTxs) {
-    let page: unknown[] = [];
+    let page: unknown[];
     try {
-      page = ((await nodeCall("getTransactions", { start: cursor, limit: PAGE })) ?? []) as typeof page;
+      ({ rows: page, limit: pageSize } = await transactionPage(cursor, pageSize));
     } catch (error) {
       scanError = error instanceof Error ? error.message : String(error);
       break;
     }
-    // History ends at its first transaction, never at a page the node left empty.
     if (page.length === 0) {
+      if (cursor === "latest" && since === 0 && opts.emptyTip) {
+        observedTip = 0;
+        complete = true;
+        break;
+      }
       scanError = `the node answered an empty page of transactions from ${cursor}, before the start of the scan`;
       break;
     }
     // Use the same validated rows for finality, work admission and pagination.
-    const transactions = page.filter((row): row is Record<string, unknown> & { id: number } =>
+    let transactions = page.filter((row): row is Transaction =>
       isTipId(objectValue(row)?.id));
     const ids = transactions.map((tx) => tx.id);
     if (ids.length === 0) {
       scanError = "transaction page contained no valid ids; the newest transaction id is not a non-negative safe integer";
       break;
     }
+    const lowest = Math.min(...ids);
+    if (cursor !== "latest" && lowest > cursor) {
+      scanError = "transaction page did not advance";
+      break;
+    }
     if (cursor === "latest") {
-      const newest = Math.max(...ids);
-      if (!isTipId(newest)) {
-        scanError = `the newest transaction id ${String(newest)} is not a non-negative safe integer`;
-        break;
-      }
-      observedTip = newest;
-      const seen = observeTip(opts.tipObservation, newest, opts.now);
+      observedTip = Math.max(...ids);
+      const seen = observeTip(opts.tipObservation, observedTip, opts.now);
       tipObservation = seen.observation;
-      settled = settledTip(transactions, newest, rule, seen.unchangedMs) ?? since;
+      unchangedMs = seen.unchangedMs;
+    }
+    if (observedTip !== null && (cursor === "latest" || head.length)) {
+      // A quiet tip needs its contiguous depth window even if that window
+      // now spans several small replies. Keep only the head until it fits.
+      if (pageSize < MAX_FINALITY_WINDOW && rule.depth < MAX_FINALITY_WINDOW &&
+          unchangedMs >= rule.seconds * 1_000 && lowest > Math.max(1, observedTip - rule.depth)) {
+        head.push(...transactions);
+        cursor = lowest - 1;
+        continue;
+      }
+      if (head.length) transactions = head.splice(0).concat(transactions);
+      settled = settledTip(transactions, observedTip, rule, unchangedMs) ?? since;
     }
     // Only final txs beyond the cursor are new work.
     const fresh = transactions.filter((tx) => tx.id > since && tx.id <= settled);
@@ -634,7 +678,6 @@ export async function scanChain(
       const unread = unreadRevocationCreate(tx, envelope);
       if (unread && !revocationCreates.has(unread.locator)) revocationCreates.set(unread.locator, unread);
     }
-    const lowest = Math.min(...ids);
     if (lowest <= since + 1 || lowest <= 1) {
       complete = true;
       break;
@@ -652,11 +695,13 @@ export async function scanChain(
     // The same fingerprint was already found in its block, so that block is not read again.
     const included = rigCreateCandidates.filter((entry) =>
       !isNew(entry) && opts.checkedRigCreates?.creates?.[entry.locator] === entry.proof);
-    // A CREATE its block did not list at first is owed one more look. Owed looks go first and new CREATEs
-    // follow, each oldest first, so a failed read or the per-pass limit holds the scan cursor strictly before
-    // the first unchecked CREATE. The new ones that are not listed are then owed to the next run.
-    const owed = opts.checkedRigCreates?.owed ?? [];
+    // Give each omission a second look next pass. After that, rotate at
+    // most 32 per pass so persistent omissions cannot consume all 256 reads.
+    const waiting = opts.checkedRigCreates?.owed ?? [];
+    const retries = waiting.filter(entry => entry.retry);
+    const owed = [...retries.splice(0, 32), ...waiting.filter(entry => !entry.retry)];
     const looks = [...owed, ...rigCreateCandidates.filter(isNew).sort((left, right) => left.txId - right.txId)];
+    for (const entry of retries) rigCreatesOwed.push(entry);
     for (const [index, entry] of looks.entries()) {
       if (!rigBlocks.has(entry.blockNumber)) {
         if (rigBlocks.size >= MAX_RIG_CREATE_BLOCK_READS) {
@@ -667,6 +712,13 @@ export async function scanChain(
             if (rawBlock === null) throw new Error(`the node has no block ${entry.blockNumber}`);
             rigBlocks.set(entry.blockNumber, parseConfirmedBlock(rawBlock, entry.blockNumber));
           } catch (error) {
+            // An older omission is already held. A transient failure must
+            // not keep the rest of the retry queue from ever getting a turn.
+            if (entry.retry) {
+              rigBlocks.set(entry.blockNumber, null);
+              rigCreatesOwed.push(entry);
+              continue;
+            }
             scanError = `rig listing CREATE block ${entry.blockNumber} could not be read: ${
               error instanceof Error ? error.message : String(error)
             }`;
@@ -682,8 +734,12 @@ export async function scanChain(
           break;
         }
       }
-      if (confirmedBlockIncludes(rigBlocks.get(entry.blockNumber) ?? null, entry.transactionHash)) included.push(entry);
-      else if (isNew(entry)) rigCreatesOwed.push(entry);
+      if (confirmedBlockIncludes(rigBlocks.get(entry.blockNumber) ?? null, entry.transactionHash)) {
+        included.push(entry);
+        if (!isNew(entry)) addresses.add(entry.locator);
+      } else {
+        rigCreatesOwed.push(isNew(entry) ? entry : { ...entry, retry: true });
+      }
     }
     // The oldest included CREATE for an address wins, as in the newest-first walk.
     included.sort((left, right) => left.txId - right.txId);

@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
     return directoryJson({ error: diagnosticsQuery.error }, { status: 400 });
   }
   const rule = finalityRule();
-  let chainLatestTx: number | null = null;
+  let observedTip: number | "empty" | null = null;
   try {
     const res = await fetch(RPC + "/", { redirect: "error",
       method: "POST",
@@ -48,20 +48,28 @@ export async function GET(req: NextRequest) {
     const json = (await storageResponseJson(res)) as { result?: number; response?: Array<{ id?: number } | null> };
     const row = json?.result === 200 && Array.isArray(json.response) ? json.response[0] : undefined;
     const id = typeof row === "object" && row !== null ? row.id : undefined;
-    if (isTipId(id)) chainLatestTx = id;
+    if (isTipId(id)) observedTip = id;
+    else if (json?.result === 200 && Array.isArray(json.response) && !json.response.length) {
+      observedTip = "empty";
+    }
   } catch {
     /* node unreachable — report lag as unknown */
   }
 
   // A run can finish or reset the catalog while the tip request is in flight.
-  const { catalog, scan, status, lastRunReason, indexer } = readCatalogSnapshot(() => ({
-    catalog: loadCatalog(), scan: loadScanState(), status: listStatus(chainLatestTx),
-    lastRunReason: scanLimitReason(),
-    indexer: indexerDiagnostics({
-      deadLetterLimit: diagnosticsQuery.deadLetterLimit,
-      deadLetterLocator: diagnosticsQuery.deadLetterLocator,
-    }),
-  }));
+  const { catalog, scan, chainLatestTx, status, lastRunReason, indexer } = readCatalogSnapshot(() => {
+    const scan = loadScanState();
+    const emptyChain = scan.lastSeenTxId === 0 && scan.lastChainTip === 0 && scan.chainBlock && !scan.tipObservation;
+    const chainLatestTx = observedTip === "empty" ? (emptyChain ? 0 : null) : observedTip;
+    return {
+      catalog: loadCatalog(), scan, chainLatestTx, status: listStatus(chainLatestTx),
+      lastRunReason: scanLimitReason(),
+      indexer: indexerDiagnostics({
+        deadLetterLimit: diagnosticsQuery.deadLetterLimit,
+        deadLetterLocator: diagnosticsQuery.deadLetterLocator,
+      }),
+    };
+  });
   const resetThreshold = chainResetThreshold();
   const aheadBy = chainLatestTx !== null ? cursorAheadBy(scan, chainLatestTx) : null;
   const unchangedMs = chainLatestTx !== null ? tipUnchangedMs(scan.tipObservation, chainLatestTx) : 0;
@@ -71,8 +79,10 @@ export async function GET(req: NextRequest) {
     ? { aboveId: Math.max(0, chainLatestTx - rule.depth), atMs: observation.since + rule.seconds * 1_000 }
     : undefined;
   const cursorProgress = cursorProgressDiagnostics(scan, settled, Date.now(), undefined, finalAfter);
+  const heldListingCreates = (scan.rigCreateProgress?.owed ?? scan.rigCreatesOwed)?.length;
   return directoryJson({
     ...status,
+    ...(heldListingCreates && { heldListingCreates }),
     lastRunReason,
     generatedAt: catalog.generatedAt,
     scanProgress: catalogScanProgress(catalog),

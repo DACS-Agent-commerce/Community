@@ -25,6 +25,7 @@ export interface ListingRejectionDiagnostics {
 export interface Status {
   listState: string;
   listMessage: string;
+  heldListingCreates?: number;
   syncedToTx: number;
   chainLatestTx: number | null;
   indexer?: {
@@ -85,7 +86,11 @@ export default function CatalogStatus() {
 export function CatalogStatusView({ status }: { status: Status }) {
   const rejected = status.indexer?.listingRejectionDiagnostics;
   const notice = rejected && rejected.publicTotal > 0 ? <ListingRejectionNotice rejected={rejected} /> : null;
-  if (!status.listMessage) return notice ? <div className="catalog-status">{notice}</div> : null;
+  const count = status.heldListingCreates;
+  const held = count ? <span className="sync-chip warn" role="status">
+    {count} Listing CREATE{count === 1 ? "" : "s"} held pending block confirmation
+  </span> : null;
+  if (!status.listMessage) return notice || held ? <div className="catalog-status">{held}{notice}</div> : null;
   const cls = status.listState === "in-sync" ? "ok" : status.listState === "tip-unknown" ? "" : "warn";
 
   return (
@@ -103,6 +108,7 @@ export function CatalogStatusView({ status }: { status: Status }) {
         <span className="sync-dot" />
         {status.listMessage}
       </span>
+      {held}
       {notice}
     </div>
   );

@@ -144,8 +144,12 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   let state = loadScanState();
   const resetThreshold = chainResetThreshold();
   let newest: ChainTip | null = null;
+  let emptyTip = false;
   try {
-    newest = await readChainTip();
+    const tip = await readChainTip();
+    // An empty reply is never numeric evidence for a reset or for discarding saved progress.
+    if (tip.empty) emptyTip = true;
+    else newest = tip;
   } catch {
     // The normal scan below retains the established fail-closed behaviour and
     // surfaces the node error. This preflight exists only for reset detection.
@@ -153,12 +157,24 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   const tipRegressed = newest !== null && chainResetRequired(state, newest.id, resetThreshold);
   // CREATE checks above the node's newest transaction cannot belong to the history it serves now.
   const staleProgress = newest !== null && state.rigCreateProgress !== undefined && state.rigCreateProgress.throughTxId > newest.id;
-  if (staleProgress) delete state.rigCreateProgress;
+  if (staleProgress) { delete state.rigCreateProgress; delete state.rigCreateRetries; } // The mark came with that progress.
+  // CREATE checks that started again can end below the published position. Everything kept from the published
+  // list still rests on its own block, so that block is checked besides theirs until a complete run replaces it.
+  const progress = state.rigCreateProgress;
+  const published = progress && progress.throughTxId < state.lastSeenTxId ? state.chainBlock : undefined;
+  let lowerChecks = published && progress?.block.hash !== published.hash ? progress : undefined;
   // The newest saved block. The run goes on with it only when it is still in the served history.
-  let savedBlock = state.rigCreateProgress?.block ?? state.chainBlock;
+  let savedBlock = published ?? progress?.block ?? state.chainBlock;
   // The position that block was saved with, kept because the run moves state.lastSeenTxId before it saves a block.
-  const savedBlockTxId = state.rigCreateProgress?.throughTxId ?? state.lastSeenTxId;
-  const verdict = savedBlock && !tipRegressed ? await checkSavedBlock(savedBlock, newest, served.firstBlockHash) : null;
+  const savedBlockTxId = published ? state.lastSeenTxId : progress?.throughTxId ?? state.lastSeenTxId;
+  // One changed block proves a reset, also when the other one cannot be read.
+  const checkHistory = async () => {
+    const upper = savedBlock ? await checkSavedBlock(savedBlock, newest, served.firstBlockHash) : null;
+    if (!lowerChecks || upper?.kind === "reset") return upper;
+    const lower = await checkSavedBlock(lowerChecks.block, newest, served.firstBlockHash);
+    return lower.kind === "same" ? upper : lower;
+  };
+  const verdict = tipRegressed ? null : await checkHistory();
   // Confirm admission before control migration, legacy sanitation or a reset can persist.
   const admissionChange = await chainChange();
   if (admissionChange) return refuse(`catalog not updated: ${admissionChange}`);
@@ -175,14 +191,16 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   }
   // Decide from the admitted snapshot before clearing readiness for this run.
   // An existing rig cursor can be past the CREATEs of previously refused Listings.
+  // Older indexes may already have forgotten a CREATE after two misses.
+  const recoverCreates = directoryRig() && !state.rigCreateRetries;
   const needsHistoryReplay = chainReset || !scanStateCurrent(state, served.chainIdentity, control) ||
-    Boolean(directoryRig() && !state.rigListingCreates);
+    Boolean(recoverCreates || (directoryRig() && !state.rigListingCreates));
   if (chainReset) {
     const previousCursor = state.lastSeenTxId;
     try { state = resetCatalogChain(served.chainIdentity, chainReplaced, newest?.id ?? null); }
     catch (error) { return refuse(error instanceof Error ? error.message : String(error)); }
     prior = loadStoredCatalog();
-    savedBlock = undefined;
+    savedBlock = lowerChecks = undefined;
     log(`chain replacement detected: ${resetCause} cursor ${previousCursor}; ` +
       "cleared chain-derived cache and restarting from genesis");
   } else if (!control) {
@@ -199,7 +217,7 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   // checks, but only when their block was checked above and they are not above a newest transaction it read.
   const positionChecks = state.chainBlock &&
     { throughTxId: state.lastSeenTxId, creates: state.rigListingCreates, owed: state.rigCreatesOwed };
-  const savedChecks = state.rigCreateProgress ?? positionChecks;
+  const savedChecks = recoverCreates ? undefined : state.rigCreateProgress ?? positionChecks;
   const checkedRigCreates = !needsHistoryReplay || (newest && savedChecks && savedChecks.throughTxId <= newest.id)
     ? savedChecks : undefined;
   if (needsHistoryReplay) state.bundleBindingOverflow = [];
@@ -213,6 +231,19 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
   // pass's cursor. Until then state.lastSeenTxId runs ahead of it in memory, so a failed run records this one.
   let savedCursor = state.lastSeenTxId;
   let scan: Awaited<ReturnType<typeof scanChain>> | undefined;
+  // A restore can keep both the chain identity and the tip. Recheck the original
+  // position before either save, including when a later block will replace it.
+  const confirmHistory = async () => {
+    const final = await checkHistory();
+    const change = await chainChange();
+    if (change) throw new Error(`catalog not updated: ${change}`);
+    if (!final || final.kind === "same") return;
+    if (final.kind === "reset") {
+      revertChainReadWindow();
+      savedCursor = resetCatalogChain(served.chainIdentity, false, null).lastSeenTxId;
+    }
+    throw new Error(`catalog not updated: ${final.reason}`);
+  };
   try {
     // Provenance survives every failure; absence of readiness requires full replay next time.
     invalidateCatalogChain(served.chainIdentity);
@@ -284,20 +315,26 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
       state.verifiedRevocations[listing.contentHash] = verified;
     }
     scan = await scanChain(null, { maxTxs, sinceTxId, retryLocators: loadRetryableArtifacts(), tipObservation: state.tipObservation,
-      knownPrograms: new Map(Object.entries(state.programs)), checkedRigCreates });
+      knownPrograms: new Map(Object.entries(state.programs)), checkedRigCreates,
+      emptyTip: emptyTip && state.lastSeenTxId === 0 && !state.lastChainTip && !state.tipObservation && !state.rigCreateProgress });
     const rigListingCreates: Record<string, string> | undefined = scan.rigListingCreates &&
       Object.assign(Object.create(null), needsHistoryReplay ? undefined : state.rigListingCreates, scan.rigListingCreates);
     if (!scan.complete) {
       const reason = scan.scanError ? `chain scan failed before reaching its cursor: ${scan.scanError}` :
         `chain scan hit DACS_SCAN_MAX_TXS=${maxTxs} before reaching its cursor; increase the limit so the catalog cannot skip history`;
       if (scan.rigCreatesCheckedThrough === undefined) throw new Error(reason);
-      const block = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash, savedBlockTxId);
-      const partialChainChange = await chainChange();
-      if (partialChainChange) throw new Error(`catalog not updated: ${partialChainChange}`);
+      // An upgrade replay can stop earlier than the published position.
+      // Pair that partial cursor with its own block, never a later one.
+      const through = scan.rigCreatesCheckedThrough;
+      const lower = lowerChecks && through >= lowerChecks.throughTxId ? lowerChecks : undefined;
+      const block = through < savedBlockTxId
+        ? await blockToSave(scan.positionBlock, lower?.block, served.firstBlockHash, lower?.throughTxId)
+        : await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash, savedBlockTxId);
+      await confirmHistory();
       // Nothing is published: the next run walks history again and only skips the blocks read so far.
       // The window's writes are undone first, so that undoing them cannot undo this save.
       revertChainReadWindow();
-      saveScanState({ ...loadScanState(), rigCreateProgress: { throughTxId: scan.rigCreatesCheckedThrough, block,
+      saveScanState({ ...loadScanState(), rigCreateRetries: true, rigCreateProgress: { throughTxId: scan.rigCreatesCheckedThrough, block,
         creates: rigListingCreates, owed: scan.rigCreatesOwed } });
       throw new Error(`${reason}; the index is still catching up. Listing CREATEs are checked up to transaction ` +
         `${scan.rigCreatesCheckedThrough} and the next run continues from there`);
@@ -307,7 +344,10 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     // Before v9, cached deals could carry stale attribution, so they are rebuilt; later
     // entries are kept and the replay adds or refreshes each owner's entry.
     if (needsHistoryReplay && (state.schemaVersion ?? 0) < 9) state.deals = Object.create(null);
-    if (rigListingCreates) state.rigListingCreates = rigListingCreates;
+    if (rigListingCreates) {
+      state.rigListingCreates = rigListingCreates;
+      state.rigCreateRetries = true;
+    }
     for (const [addr, owner] of scan.listings) state.listings[addr] = owner;
     for (const [key, deal] of scan.deals) {
       // Seller copies are matched within one scan window; keep the stored one when this window has none.
@@ -432,7 +472,6 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     // after the configured interval instead of remaining "unknown" forever.
     else state.cursorAdvancedAt ??= Date.now();
     state.lastSeenTxId = nextCursor;
-    state.chainBlock = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash, savedBlockTxId);
     state.rigCreatesOwed = scan.rigCreatesOwed;
     delete state.rigCreateProgress;
     // This scan's observation, not a carried prior tip or the numeric resume cursor.
@@ -614,8 +653,8 @@ export async function reindexAll(opts: ReindexOptions = {}): Promise<ReindexSumm
     state.reachabilityCursor = await refreshReachabilityHints(catalogSellers, prior.sellers, {
       cursor: state.reachabilityCursor,
     });
-    const indexChainChange = await chainChange();
-    if (indexChainChange) throw new Error(`catalog not updated: ${indexChainChange}`);
+    state.chainBlock = await blockToSave(scan.positionBlock, savedBlock, served.firstBlockHash, savedBlockTxId);
+    await confirmHistory();
     // A failed crawl hides the pointers only it discovers; absence from an incomplete pass is not removal.
     const completedScan = scan;
     commitChainReadWindow(() => {
