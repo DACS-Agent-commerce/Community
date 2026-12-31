@@ -138,7 +138,9 @@ test("a default request returns every binding in the plain response", async () =
 
 /** Counts the calls a default (unpaged) GET makes to a node:crypto function. */
 async function cryptoCallsOnDefaultGet(t: TestContext, name: "verify" | "createHash") {
-  persistBindings(PAGE_JOB, Array.from({ length: 5 }, (_, n) => binding(n + 1, 0, PAGE_JOB)));
+  // Different bytes give the hash control a fresh ordered view after the verify
+  // control has already paged its own set through the process-wide cache.
+  persistBindings(PAGE_JOB, Array.from({ length: 5 }, (_, n) => binding(n + (name === "createHash" ? 20 : 1), 0, PAGE_JOB)));
   const spy = t.mock.method(crypto, name);
   syncBuiltinESMExports();
   try {
@@ -244,5 +246,88 @@ test("scanner groups a large same-signer catalog with subquadratic comparison wo
   } finally {
     t.mock.restoreAll();
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("repeated bundle reads avoid full scan-state parsing and repeated page hashing", async (t) => {
+  persistBindings(PAGE_JOB, Array.from({ length: 8 }, (_, n) => binding(n + 1, 0, PAGE_JOB)));
+  const parse = t.mock.method(JSON, "parse");
+  const hashes = t.mock.method(crypto, "createHash");
+  syncBuiltinESMExports();
+  try {
+    await get("limit=2", PAGE_JOB);
+    const firstHashes = hashes.mock.callCount();
+    await get("limit=2", PAGE_JOB);
+    const scanParses = parse.mock.calls.filter((call) => typeof call.arguments[0] === "string" && call.arguments[0].includes('"lastSeenTxId"')).length;
+    const repeatHashes = hashes.mock.callCount() - firstHashes;
+    t.diagnostic(`full scan-state parses=${scanParses}; repeated-page hashes=${repeatHashes}`);
+    assert.equal(scanParses, 0, "bundle reads must not parse the whole scan state");
+    assert.equal(repeatHashes, 0, "unchanged pages reuse content-hash order");
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+
+test("bundle projection follows rollback and deletion", async () => {
+  const before = binding(500, 0, PAGE_JOB);
+  const during = binding(501, 0, PAGE_JOB);
+  persistBindings(PAGE_JOB, [before]);
+  store.openChainReadWindow();
+  persistBindings(PAGE_JOB, [during]);
+  assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, [during]);
+  store.revertChainReadWindow();
+  assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, [before]);
+  const db = new Database(join(dataDirectory, "directory.sqlite"));
+  try {
+    db.prepare("DELETE FROM kv_state WHERE key='scan-state'").run();
+    assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, []);
+    const externalState = (value: BundleBinding) => JSON.stringify({ schemaVersion: 10, lastSeenTxId: 0,
+      listings: {}, deals: {}, bundleBindings: { [PAGE_JOB]: [value] } });
+    db.prepare("INSERT INTO kv_state(key,value_json,updated_at) VALUES ('scan-state',?,?)")
+      .run(externalState(before), Date.now());
+    assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, [before]);
+    db.prepare("UPDATE kv_state SET value_json=? WHERE key='scan-state'").run(externalState(during));
+    assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, [during]);
+    assert.deepEqual((await (await get("", PAGE_JOB)).json()).bindings, [during]);
+  } finally { db.close(); }
+});
+
+test("bundle projection follows scan-state key renames", async () => {
+  const value = binding(502, 0, PAGE_JOB);
+  persistBindings(PAGE_JOB, [value]);
+  assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, [value]);
+  const db = new Database(join(dataDirectory, "directory.sqlite"));
+  try {
+    db.prepare("UPDATE kv_state SET key='renamed-scan-state' WHERE key='scan-state'").run();
+    assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, []);
+    assert.deepEqual((await (await get("", PAGE_JOB)).json()).bindings, []);
+    db.prepare("UPDATE kv_state SET key='scan-state' WHERE key='renamed-scan-state'").run();
+    assert.deepEqual((await (await get("limit=1", PAGE_JOB)).json()).bindings, [value]);
+    assert.deepEqual((await (await get("", PAGE_JOB)).json()).bindings, [value]);
+  } finally { db.close(); }
+});
+
+test("saving more jobs than the read cache holds verifies only changed retained bindings", async (t) => {
+  const jobs = Array.from({ length: 65 }, (_, n) => `cache-cap-${n}`);
+  const bundleBindings = Object.fromEntries(jobs.map((job, n) => [job, [binding(n + 1, 0, job)]]));
+  const state = { schemaVersion: 10, lastSeenTxId: 0, listings: {}, deals: {}, bundleBindings };
+  store.saveScanState(state);
+  const verifies = t.mock.method(crypto, "verify");
+  syncBuiltinESMExports();
+  try {
+    store.saveScanState(state);
+    assert.equal(verifies.mock.callCount(), 0, "an unchanged save must not re-verify retained jobs or churn evicted jobs");
+    const changed = binding(5000, 0, jobs[0]);
+    store.saveScanState({ ...state, bundleBindings: { ...bundleBindings, [jobs[0]]: [changed] } });
+    assert.equal(verifies.mock.callCount(), 1, "only the changed retained binding needs verification");
+    assert.deepEqual((await (await get("limit=1", jobs[0])).json()).bindings, [changed]);
+    assert.deepEqual((await (await get("limit=1", jobs[64])).json()).bindings, bundleBindings[jobs[64]],
+      "a job outside the warm cache is still verified and served on demand");
+    assert.equal(verifies.mock.callCount(), 2, "reading the cold job must verify its binding");
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
   }
 });
