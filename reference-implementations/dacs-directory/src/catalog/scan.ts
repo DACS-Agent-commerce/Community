@@ -1,7 +1,8 @@
+import { rigBlockReader } from "./rigBlockReader.js";
 import { listingCreateProof } from "./rigListingCreate.js";
 import { SettledWrites } from "./listingVersions.js";
 import { directoryRig, demosRpc } from "./rig.js";
-import { confirmedBlockIncludes, parseConfirmedBlock, type ConfirmedBlock as FinalityConfirmedBlock } from "./listingFinality.js";
+import { confirmedBlockIncludes, parseConfirmedBlock } from "./listingFinality.js";
 /**
  * Chain scanner — PASSIVE discovery. Walks the node's transaction history,
  * spots storage-program writes, and classifies anchored DACS artifacts by
@@ -705,7 +706,11 @@ export async function scanChain(
 
   let rigCreatesCheckedThrough: number | undefined;
   const rigCreatesOwed: RigCreateCheck[] = [];
-  const rigBlocks = new Map<number, FinalityConfirmedBlock | null>();
+  const { blocks: rigBlocks, check } = rigBlockReader(MAX_RIG_CREATE_BLOCK_READS, async number => {
+    const raw = await readBlock(number);
+    if (raw === null) throw new Error(`the node has no block ${number}`);
+    return parseConfirmedBlock(raw, number);
+  });
   // A walk that did not reach its start has not seen the oldest CREATEs, so it checks none.
   if (rig && complete) {
     const checkedThrough = nonNegativeInt(opts.checkedRigCreates?.throughTxId, 0);
@@ -721,36 +726,15 @@ export async function scanChain(
     const looks = [...owed, ...rigCreateCandidates.filter(isNew).sort((left, right) => left.txId - right.txId)];
     for (const entry of retries) rigCreatesOwed.push(entry);
     for (const [index, entry] of looks.entries()) {
-      if (!rigBlocks.has(entry.blockNumber)) {
-        if (rigBlocks.size >= MAX_RIG_CREATE_BLOCK_READS) {
-          scanError = `rig listing CREATE block verification exceeded ${MAX_RIG_CREATE_BLOCK_READS} block reads`;
-        } else {
-          try {
-            const rawBlock = await readBlock(entry.blockNumber);
-            if (rawBlock === null) throw new Error(`the node has no block ${entry.blockNumber}`);
-            rigBlocks.set(entry.blockNumber, parseConfirmedBlock(rawBlock, entry.blockNumber));
-          } catch (error) {
-            // An older omission is already held. A transient failure must
-            // not keep the rest of the retry queue from ever getting a turn.
-            if (entry.retry) {
-              rigBlocks.set(entry.blockNumber, null);
-              rigCreatesOwed.push(entry);
-              continue;
-            }
-            scanError = `rig listing CREATE block ${entry.blockNumber} could not be read: ${
-              error instanceof Error ? error.message : String(error)
-            }`;
-          }
-        }
-        if (scanError) {
-          complete = false;
-          highestTxId = isNew(entry) ? Math.max(since, Math.min(highestTxId, entry.txId - 1)) : checkedThrough;
-          rigCreatesCheckedThrough = highestTxId;
-          rigCreatesOwed.unshift(...owed.slice(index));
-          // The run publishes nothing, so it does not read the storage programs it found.
-          addresses.clear();
-          break;
-        }
+      scanError = await check(entry);
+      if (scanError) {
+        complete = false;
+        highestTxId = isNew(entry) ? Math.max(since, Math.min(highestTxId, entry.txId - 1)) : checkedThrough;
+        rigCreatesCheckedThrough = highestTxId;
+        rigCreatesOwed.unshift(...owed.slice(index));
+        // The run publishes nothing, so it does not read the storage programs it found.
+        addresses.clear();
+        break;
       }
       if (confirmedBlockIncludes(rigBlocks.get(entry.blockNumber) ?? null, entry.transactionHash)) {
         included.push(entry);
