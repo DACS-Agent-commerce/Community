@@ -59,10 +59,26 @@ export function keysetPage<T>(
   { limit, after }: { limit: number | undefined; after: string | undefined },
 ): { values: T[]; next: string | undefined } {
   const ordered = [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const remaining = after === undefined ? ordered : ordered.filter((entry) => entry.key > after);
-  const page = limit === undefined ? remaining : remaining.slice(0, limit);
+  return orderedKeysetPage(ordered, { limit, after });
+}
+
+/** Binary search an already ordered, unique key index; copy only the requested page. */
+export function orderedKeysetPage<T>(
+  ordered: readonly { key: string; value: T }[],
+  { limit, after }: { limit: number | undefined; after: string | undefined },
+): { values: T[]; next: string | undefined } {
+  let low = 0;
+  let high = ordered.length;
+  if (after !== undefined) {
+    while (low < high) {
+      const mid = low + Math.floor((high - low) / 2);
+      if (ordered[mid].key <= after) low = mid + 1;
+      else high = mid;
+    }
+  }
+  const end = limit === undefined ? ordered.length : Math.min(ordered.length, low + limit);
   return {
-    values: page.map((entry) => entry.value),
-    next: page.length < remaining.length ? page[page.length - 1].key : undefined,
+    values: ordered.slice(low, end).map((entry) => entry.value),
+    next: end < ordered.length && end > low ? ordered[end - 1].key : undefined,
   };
 }

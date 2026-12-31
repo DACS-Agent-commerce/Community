@@ -1,9 +1,8 @@
 import { directoryJson } from "@/src/catalog/networkResponse";
 import { NextRequest } from "next/server";
-import { contentHash } from "@/src/catalog/canonical";
 import { listNotice } from "@/src/catalog/listState";
-import { keysetPage, parseBindingPage } from "@/src/catalog/pagination";
-import { loadVerifiedBundleBindings } from "@/src/catalog/store";
+import { parseBindingPage } from "@/src/catalog/pagination";
+import { loadBundleBindingPage, loadVerifiedBundleBindings } from "@/src/catalog/store";
 
 /**
  * DACS-1 §6.3.6: an unauthenticated read that serves every BB-4-valid BundleBinding this catalog
@@ -29,11 +28,9 @@ export async function GET(
   }
   const page = parseBindingPage(request.nextUrl.searchParams.get("limit"), request.nextUrl.searchParams.get("cursor"));
   if (!page.ok) return directoryJson({ error: page.error }, { status: 400 });
-  const candidates = loadVerifiedBundleBindings(jobId);
   const notice = listNotice();
-  if (page.limit === undefined && page.after === undefined) return directoryJson({ ...notice, bindings: candidates });
-  const byContentHash = new Map(candidates.map((binding) => [contentHash(binding), binding]));
-  const { values, next } = keysetPage([...byContentHash].map(([key, value]) => ({ key, value })), page);
+  if (page.limit === undefined && page.after === undefined) return directoryJson({ ...notice, bindings: loadVerifiedBundleBindings(jobId) });
+  const { values, next, total } = loadBundleBindingPage(jobId, page);
   if (page.limit === undefined) return directoryJson({ ...notice, bindings: values });
-  return directoryJson({ ...notice, bindings: values, total: byContentHash.size, cursor: next });
+  return directoryJson({ ...notice, bindings: values, total, cursor: next });
 }

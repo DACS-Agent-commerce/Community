@@ -1,4 +1,6 @@
 /** Transactional index repository backed by SQLite, with one-time JSON migration. */
+import { contentHash } from "./canonical.js";
+import { orderedKeysetPage } from "./pagination.js";
 import { boundedJson } from "./artifactLimits.js";
 import { verifyDemosBundleBinding } from "./bundleBinding.js";
 import { canonicalProgramOwner, normalizeScanState, SCAN_STATE_SCHEMA_VERSION } from "./scanState.js";
@@ -910,24 +912,69 @@ export const readCatalogSnapshot = <T>(read: () => T): T => db.transaction(read)
 
 export const loadScanState = () => normalizeScanState(getJson("scan-state", { lastSeenTxId: 0, listings: {}, deals: {} }));
 
-// BB-4 with intrinsic keys depends only on the binding bytes. Keep the checked view separate
-// from scan evidence, and never trust a persisted flag or timestamp across processes.
-const checkedJobs = new Map<string, { source: string; bindings: BundleBinding[] }>();
-function checkedBindings(jobId: string, rows: BundleBinding[]): BundleBinding[] {
-  const source = JSON.stringify(rows);
+// Derived projection: maintained in the same transaction as every scan-state write,
+// including another process's writes and journal rollback. Never trust it as verified evidence.
+db.transaction(() => {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name='bundle_job_rows'").get();
+  db.exec(`CREATE TABLE IF NOT EXISTS bundle_job_rows (job_id TEXT PRIMARY KEY, rows_json TEXT NOT NULL)`);
+  const project = `INSERT INTO bundle_job_rows(job_id,rows_json)
+    SELECT key,value FROM json_each(CASE WHEN json_type(new.value_json,'$.bundleBindings')='object'
+      THEN json_extract(new.value_json,'$.bundleBindings') ELSE '{}' END) WHERE type='array';`;
+  db.exec(`CREATE TRIGGER IF NOT EXISTS bundle_jobs_insert
+    AFTER INSERT ON kv_state WHEN new.key='scan-state'
+    BEGIN DELETE FROM bundle_job_rows; ${project} END`);
+  db.exec(`DROP TRIGGER IF EXISTS bundle_jobs_update`);
+  db.exec(`CREATE TRIGGER bundle_jobs_update AFTER UPDATE ON kv_state
+    WHEN old.key='scan-state' OR new.key='scan-state'
+    BEGIN DELETE FROM bundle_job_rows;
+      INSERT INTO bundle_job_rows(job_id,rows_json)
+      SELECT key,value FROM json_each(CASE WHEN json_type(new.value_json,'$.bundleBindings')='object'
+        THEN json_extract(new.value_json,'$.bundleBindings') ELSE '{}' END)
+      WHERE new.key='scan-state' AND type='array'; END`);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS bundle_jobs_delete AFTER DELETE ON kv_state
+    WHEN old.key='scan-state' BEGIN DELETE FROM bundle_job_rows; END`);
+  if (!exists) db.exec(`INSERT INTO bundle_job_rows(job_id,rows_json)
+    SELECT j.key,j.value FROM kv_state s,json_each(CASE WHEN json_type(s.value_json,'$.bundleBindings')='object'
+      THEN json_extract(s.value_json,'$.bundleBindings') ELSE '{}' END) j
+    WHERE s.key='scan-state' AND j.type='array'`);
+}).immediate();
+
+// BB-4 depends on exact bytes, never on a persisted verification flag or timestamp.
+interface CheckedJob {
+  source: string;
+  bindings: BundleBinding[];
+  ordered?: { key: string; value: BundleBinding }[];
+}
+const checkedJobs = new Map<string, CheckedJob>();
+const MAX_CHECKED_JOBS = 64;
+function checkedBindings(jobId: string, source: string): CheckedJob {
   const cached = checkedJobs.get(jobId);
-  if (cached?.source === source) return cached.bindings;
-  // Verify a detached snapshot, so a caller cannot change the cache by mutating its saved state.
+  if (cached?.source === source) return cached;
   const bindings = (JSON.parse(source) as unknown[]).map(verifyDemosBundleBinding)
     .filter((binding): binding is BundleBinding => binding !== null && binding.jobId === jobId);
-  checkedJobs.set(jobId, { source, bindings });
-  return bindings;
+  const checked = { source, bindings };
+  // Bound retained jobs; cold/evicted jobs pay verification once on their next read.
+  checkedJobs.delete(jobId);
+  if (checkedJobs.size >= MAX_CHECKED_JOBS) checkedJobs.delete(checkedJobs.keys().next().value!);
+  checkedJobs.set(jobId, checked);
+  return checked;
 }
-
+function checkedJob(jobId: string): CheckedJob {
+  const row = db.prepare("SELECT rows_json FROM bundle_job_rows WHERE job_id=?").get(jobId) as { rows_json: string } | undefined;
+  if (!row) { checkedJobs.delete(jobId); return { source: "[]", bindings: [] }; }
+  return checkedBindings(jobId, row.rows_json);
+}
 export function loadVerifiedBundleBindings(jobId: string): BundleBinding[] {
-  const { bundleBindings } = loadScanState();
-  if (!Object.hasOwn(bundleBindings, jobId)) return [];
-  return structuredClone(checkedBindings(jobId, bundleBindings[jobId]));
+  return structuredClone(checkedJob(jobId).bindings);
+}
+export function loadBundleBindingPage(jobId: string, page: { limit: number | undefined; after: string | undefined }) {
+  const checked = checkedJob(jobId);
+  if (!checked.ordered) {
+    const unique = new Map(checked.bindings.map((binding) => [contentHash(binding), binding]));
+    checked.ordered = [...unique].map(([key, value]) => ({ key, value }))
+      .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  }
+  return { ...structuredClone(orderedKeysetPage(checked.ordered, page)), total: checked.ordered.length };
 }
 
 export const saveScanState = db.transaction((state: ScanState): void => {
@@ -935,9 +982,13 @@ export const saveScanState = db.transaction((state: ScanState): void => {
   ingestLegacyRevocations(normalized.revocations);
   const { chainIdentity: retiredChain, withheldChainIdentity: retiredWithheld, ...canonical } = normalized;
   setJson("scan-state", { ...canonical, revocations: {} });
-  // Warm changed jobs on write. A restart or another writer's change is checked on first read.
+  // Refresh retained jobs and fill free slots, but never evict during a save: walking
+  // a larger catalog must not churn the cache and re-verify every unchanged job.
+  // A cold/evicted job, restart, or another writer's change is checked on first read.
   for (const job of checkedJobs.keys()) if (!Object.hasOwn(canonical.bundleBindings, job)) checkedJobs.delete(job);
-  for (const [job, rows] of Object.entries(canonical.bundleBindings)) checkedBindings(job, rows);
+  for (const [job, rows] of Object.entries(canonical.bundleBindings)) {
+    if (checkedJobs.has(job) || checkedJobs.size < MAX_CHECKED_JOBS) checkedBindings(job, JSON.stringify(rows));
+  }
 });
 /**
  * Remove active cache rows that belong to a replaced chain. Registrations and
@@ -972,7 +1023,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS staged_binding_releases (
 interface UndoStatement { seq: number; undo_sql: string }
 // Listing preparations retain seller-signed writes, not node reads. A refused or
 // crashed refresh must never undo a transaction already released to its seller.
-const UNJOURNALED_TABLES = new Set(["leases", "scan_runs", "unconfirmed_chain_writes", "staged_binding_releases", "sqlite_sequence", "listing_preparations"]);
+const UNJOURNALED_TABLES = new Set(["bundle_job_rows", "leases", "scan_runs", "unconfirmed_chain_writes", "staged_binding_releases", "sqlite_sequence", "listing_preparations"]);
 /**
  * kv_state keys the journal skips. Other routes write registrations and domains while a pass runs, so
  * an undo would drop their saves. Withdrawal sources hold what a publisher signed and served from its
